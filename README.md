@@ -1,3 +1,189 @@
-# Glass Home
+<p align="center">
+  <img src="docs/banner.svg" alt="Glass Home — Live glass desktop suite for Windows 11" width="100%">
+</p>
 
-Initializing...
+<p align="center">
+  <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11%20x64-0078D6?logo=windows11&logoColor=white">
+  <img alt="Rust 2021" src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white">
+  <img alt="D3D11" src="https://img.shields.io/badge/Render-D3D11%20%7C%20DirectComposition-16A085">
+  <img alt="GPU Live Glass" src="https://img.shields.io/badge/Glass-GPU%20Live%20Pipeline-7ED957">
+  <img alt="License MIT" src="https://img.shields.io/badge/License-MIT-2EA44F">
+</p>
+
+> **Glass Home 1.0.1** 是一套用 Rust 从零编写的 Windows 11 实时毛玻璃桌面套件：回收站卡片、14 种桌面小组件、Dock、顶部状态栏、Atrium 风格控制中心与应用库，共享同一条 **D3D11 + DirectComposition 实时玻璃渲染管线**。它不是静态壁纸叠加，而是把桌面像素实时抓取、反混合、模糊、折射与着色，再以原生合成窗口呈现。
+
+<p align="center">
+  <img src="docs/images/hero.jpg" alt="Glass Home desktop overview" width="100%">
+</p>
+
+---
+
+## 设计美学 · Aesthetics
+
+| 维度 | 设计语言 |
+| --- | --- |
+| **玻璃材质** | 同一套物理启发的玻璃着色模型覆盖卡片、Dock、小组件与状态栏：实时背景模糊、边缘折射、内描边、柔和顶部高光与自适应墨色（自动根据背景明暗切换文字极性）。支持 **晶体 / 极光 / 薄雾** 三种玻璃风格。 |
+| **克制的光** | 移除左上角斜向高光条纹，保留低饱和主题色光边与极光流动；主题色光边可全局开关。默认「青柠」强调色，另有 6 组精选配色，亮/暗主题与强调色全局联动。 |
+| **几何与排版** | 大圆角胶囊与超椭圆气质，统一的 4/8/12px 栅格与留白；数字时钟使用高对比粗体，辅助信息退后为次级墨色；桌面组件网格与状态栏左右边缘严格对齐。 |
+| **图标体系** | 全部界面小图标采用开源 **Lucide**（ISC）24px 网格线性图标，以 128px alpha mask 内嵌、按主题色实时着色，风格一致、无手绘拼凑感。 |
+| **动效节奏** | 全部运动由固定子步长的阻尼弹簧驱动：Dock 悬停放大、图标弹跳、面板淡入淡出、窗口切换器与小组件吸附滑行都遵循同一套物理参数；弹层淡入淡出使用预乘 alpha 烘焙（DWM 不忽略逐像素透明），稳定 60fps。 |
+| **细节体验** | Dock 预览停留 170ms 防闪烁、离开 140ms 宽限；桌面浅色/深色自动切换；全屏时顶部状态栏与 Dock 仅在屏幕最边缘唤醒，并以锁存与固定保持区消除临界抖动；任务胶囊用绿色进度条与完成对勾融入整体玻璃语言。 |
+
+---
+
+## 核心功能 · Features
+
+### 回收站卡片
+- 桌面玻璃回收站：拖入文件即移入回收站，支持清空确认、尺寸切换、悬停操作与数量/容量展示。
+- 可自由放置或磁吸到 Dock 上方/左右两侧，与 Dock 气泡共享圆角与玻璃材质。
+- 支持从文件收纳盒直接拖入回收站（OLE 拖放，私有格式识别本应用拖放源）。
+
+### 14 种桌面小组件
+时钟、数字时钟、日历、系统占用、网络、蓝牙、电量、天气、音乐、照片、备忘、提醒事项、**文件收纳盒（DeskFiles）**、**应用收纳盒（DeskApps）**。
+- 网格拖放、磁吸对齐、实时让位预览、吸附到 Dock 成为圆形气泡；Dock 气泡可拖到上方或左右排列。
+- 文件收纳盒支持多个独立实例、文件夹切换、图标/列表视图、排序与类型筛选、内联重命名、右键文件菜单、鼠标左键橡皮筋框选多选、拖出文件（真实移动而非复制）。
+- 桌面组件只允许从顶部边缘/标题条拖动整体，内容区域用于操作与框选；全屏时严格位于应用窗口之下，不会置顶泄漏。
+
+### Dock
+- 最多固定 30 个应用，超宽自动缩小图标；运行中应用自动入 Dock，固定/运行图标间以等距小竖线分隔。
+- 前台应用横线指示、后台运行圆点、任务进度/完成亮点徽标。
+- 悬停缩略图预览：后台 `PrintWindow` 抓取窗口画面，停留 170ms 出现，原地切换不重建窗口；多窗口右键菜单可单独关闭。
+- 可选隐藏 Windows 原生任务栏，并启动独立 watchdog 守护进程；主程序退出、崩溃或被强杀时立即恢复原生任务栏。
+
+### 顶部状态栏
+- 左侧天气胶囊、中间时间/日期/农历、右侧系统占用/电池/媒体、隐藏托盘面板入口与控制中心按钮。
+- **任务胶囊**：实时扫描应用窗口标题与原生进度条，展示下载/上传/安装/更新/复制/压缩/解压/传输进度（如 `下载中 45% · Chrome`）与约 12 秒的完成提醒（如 `✓ 下载完成 · Chrome`、`已移入回收站 N 项`）；支持多任务切换与点击清除。
+- 三种显示模式：桌面常显 / 置顶常显 / 自动隐藏；全屏应用下可覆盖显示、顶部边缘唤出（默认）或预留工作区。
+- 圆角、材质浓度、模糊独立可调；材质与 Dock/小组件同源。
+- 点击天气/时间/系统/电池/媒体分别弹出专属详情面板（天气、日历、系统、电池、媒体控制）。
+
+### 控制中心、应用库与系统集成
+- **Atrium 风格控制中心**：Wi-Fi/蓝牙（一键直达系统设置）、投屏、台前调度、深色模式、通知、截图、隐藏桌面图标、显示器亮度与音量滑块。
+- **应用库**：分类启动器、固定到 Dock、以管理员身份运行、打开文件位置等右键操作。
+- **隐藏托盘面板**：自绘毛玻璃面板列出系统托盘隐藏图标，悬停名称提示、点击切换/启动、右键应用内 Win11 风格菜单。
+- **`Alt + ` 窗口切换器**：方向键选择、`Enter` 切换、`Esc` 取消，不替换系统 `Alt + Tab`。
+- **设置控制台**：桌面、Dock 栏、外观、系统、小组件库五页；支持实时预览与小组件库画廊。
+
+---
+
+## 界面一览 · Gallery
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/settings-appearance.jpg" alt="Appearance settings"></td>
+    <td width="50%"><img src="docs/images/widget-gallery.jpg" alt="Widget gallery"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>外观设置：玻璃风格、材质/模糊/圆角/折射与主题强调色</sub></td>
+    <td align="center"><sub>小组件库：全部 14 种组件、桌面样式与 Dock 吸附预览</sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="42%"><img src="docs/images/control-center.jpg" alt="Atrium style Control Center"></td>
+    <td width="58%">
+      <img src="docs/images/status-bar.jpg" alt="Top status bar" width="100%"><br><br>
+      <img src="docs/images/dock.jpg" alt="Dock with pinned bubbles" width="100%">
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub>控制中心：统一磨砂材质与光感状态表达</sub></td>
+    <td align="center"><sub>顶部状态栏与 Dock：实时背景玻璃、胶囊气泡与任务进度</sub></td>
+  </tr>
+</table>
+
+---
+
+## 技术架构 · Engineering
+
+```text
+                 ┌──────────────────── GPU Live Glass Pipeline ────────────────────┐
+  Desktop pixels │  GDI grabber  ──►  delta upload  ──►  self-unblend (frame ring)  │
+  (screen)       │                                   │                            │
+                 │                                   ▼                            │
+                 │   hole fill  ◄──  adaptive ink   ──► GPU blur ──► glass.hlsl    │
+                 │                                                     │          │
+                 │   UI overlay (tiny-skia → texture) ──► composite ──► DirectComposition
+                 └─────────────────────────────────────────────────────────────────┘
+```
+
+### 1. 实时玻璃渲染管线（GPU 主路径）
+- **`src/gfx/gpu/`**：完整 D3D11 + DirectComposition 管线。窗口使用 `WS_EX_NOREDIRECTIONBITMAP`，通过 `Presenter` 双缓冲交换链直接提交合成纹理，无传统 GDI 重绘闪烁。
+- **后台抓屏线程 `grabber.rs`**：按目标矩形（卡片、Dock、状态栏、每个桌面组件一个槽位）循环 GDI 抓屏，只上传变化矩形；桌面组件共享相邻区域抓取以降低带宽。
+- **自反混合 `capture.rs` + `capture.hlsl`**：抓屏会包含本应用自己的半透明窗口。管线保存最近呈现帧的环形缓冲（ring），在新抓取的屏幕上做 GPU 反混合还原窗口后的真实桌面，再做空洞修补；随后经过 GPU 模糊与 **`glass.hlsl`** 玻璃着色器（折射、圆角、边缘光、材质浓度、主题色 tint、Aurora），最后叠加 UI 纹理。
+- **不闪烁的关键工程**：沿用「呈现帧 ring + 位置标记」处理窗口移动；Dock 动画期间 `defer_publish` 只消费增量上传、推迟反混合发布，静止后再用与当前画面帧一致的抓屏发布，避免图标后方白色光环；状态栏抓屏矩形固定在顶部静止锚点，窗口滑动时 ring 仍跟踪真实位置，因此唤出过程不会出现白色 fallback 闪帧。
+- **CPU 降级路径**：GPU 不可用或连续报错时自动回退到 `render/glass_fx.rs` + `glass/capture.rs` + 分层窗口（tiny-skia 软件渲染），保证功能可用。
+
+### 2. 窗口、层级与系统集成
+- **桌面组件层级**：`sys/stacking.rs` 通过哨兵窗口、topmost floor 与 WinEvent 钩子计算 z-order 计划；普通桌面组件始终位于壁纸之上、应用窗口之下；Show Desktop 时临时提升；全屏应用下不置顶泄漏。
+- **全屏检测与边缘唤出**：`sys/fullscreen.rs` 基于前景窗口矩形与显示器矩形判断真全屏；顶部状态栏与 Dock 使用「触边锁存 + 固定保持区」机制——只有屏幕最顶/最底一行触发，随后在固定几何区域（而非随动画移动的窗口位置）内保持，消除一上一下的临界抖动。
+- **工作区预留**：`sys/appbar.rs` 在「预留空间」模式向系统注册 AppBar 工作区，最大化/分屏应用自动停在状态栏下方。
+- **原生任务栏隐藏**：`sys/taskbar.rs` 隐藏 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd`，由独立 `--taskbar-watchdog` 进程守护；主进程 panic hook、退出与异常终止都会恢复任务栏。
+- **OLE 拖放**：`sys/dnd.rs` 同时实现 `IDropSource` 与 `IDropTarget`；文件收纳盒拖出使用 `CF_HDROP` + `Preferred DropEffect=MOVE` + 私有剪贴板格式 `GlassHome.ShelfDrag`，拖到桌面/资源管理器/回收站都按移动语义处理。
+- **窗口与媒体数据**：`sys/window_list.rs` 后台窗口观察器（标题、进程、UWP 真实进程解析、标准进度条读取），为 Dock 磁贴、预览与状态栏任务胶囊提供数据；另有 SMTC 媒体信息、系统资源/网络/蓝牙监控、WLAN SSID、农历与天气缓存。
+
+### 3. 自绘 UI 与动效引擎
+- **`src/render/`**：卡片、Dock、控制中心、顶部面板、托盘面板、应用库、窗口切换器、设置控制台、菜单与状态栏全部自绘；几何布局与命中测试共享同一 `plan/layout` 结果，绘制区域与可点击区域一致。
+- **`src/widgets/`**：14 种小组件正面绘制、Dock 气泡紧凑面、连接光效与圆角缩略图；`Canvas` 统一裁剪、圆角、渐变与文本排版。
+- **`src/anim.rs`**：阻尼弹簧采用 240Hz 固定子步长积分，任意帧率下轨迹一致；交互动画按 60fps 节流呈现，后台空闲时只做必要的截屏与数据刷新。
+
+---
+
+## 快速开始 · Quick Start
+
+### 下载
+- [**GlassHome.exe**](https://github.com/3335957485wyf-spec/GlassHome/releases/latest/download/GlassHome.exe) — 单文件便携版（Windows 11 x64，无需安装）
+- [**glass-home-1.0.1.zip**](https://github.com/3335957485wyf-spec/GlassHome/releases/latest/download/glass-home-1.0.1.zip) — 便携包（`GlassHome.exe` + `README.md` + `LICENSE`）
+
+系统要求：Windows 11 x64；支持 Direct3D 11 / DirectComposition 的显卡可获得完整体验（GPU 不可用时自动回退 CPU 渲染）。配置、日志与天气缓存保存在 `%LOCALAPPDATA%\GlassHome\`，不写入程序目录。
+
+### 常用操作
+- 右键回收站卡片 / Dock / 状态栏 / 桌面组件可打开对应菜单。
+- 状态栏最右侧按钮打开控制中心；点击天气、时间、系统、电池、媒体块打开详情面板；上箭头打开隐藏托盘面板。
+- <kbd>Alt</kbd> + <kbd>`</kbd> 呼出窗口切换器；<kbd>Esc</kbd> 关闭弹层。
+- 设置入口：Dock 中的 Glass 图标、托盘菜单或卡片菜单。
+
+---
+
+## 从源码构建 · Build
+
+```powershell
+cargo clippy --all-targets
+cargo test
+cargo build --release
+
+# 将任务栏图标嵌入可执行文件（需要 Python 3）
+python tools\embed_icon.py target\release\GlassHome.exe assets\taskbar.ico dist\GlassHome.exe
+
+Compress-Archive -Path dist\GlassHome.exe, dist\README.md, dist\LICENSE `
+  -DestinationPath dist\glass-home-1.0.1.zip -Force
+```
+
+### 工程结构
+```text
+src/
+  main.rs / app.rs      应用生命周期、窗口管理与交互状态机
+  anim.rs               阻尼弹簧与缓动
+  config.rs / theme.rs  配置、主题与强调色
+  gfx/                  tiny-skia 画布、文本、图标与 GPU 管线
+    gpu/                D3D11 设备、抓屏、反混合、玻璃着色器、DirectComposition
+  glass/                CPU 降级管线与共享抓屏/模糊/反混合
+  render/               各界面纯绘制与布局（卡片、Dock、状态栏、控制中心…）
+  sys/                  Win32 集成：窗口、层级、托盘、全屏、OLE、任务栏守护…
+  widgets/              14 种桌面组件与 Dock 气泡绘制
+assets/                 品牌图标、任务栏图标与 Lucide 图标掩码
+docs/                   README 横幅与界面截图
+tools/                  图标嵌入与生成脚本
+```
+
+### 质量验证
+- **249 项**单元与集成测试通过（布局几何、颜色/绘制、抓屏反混合、GPU 着色器一致性、配置校验、全屏判定等）
+- `cargo clippy --all-targets` 无警告
+- 实机验证覆盖：高 DPI（150%）、GPU 实时玻璃、全屏边缘唤出、拖拽回收/拖出移动、多实例文件收纳盒、任务进度与完成提醒
+
+---
+
+## 许可 · License
+
+本项目采用 [MIT License](LICENSE)。界面图标来自 [Lucide](https://lucide.dev)（ISC License）。字体使用系统安装的 MiSans / Microsoft YaHei UI（不随程序分发）。
