@@ -1,218 +1,194 @@
 (() => {
   'use strict';
-
-  /* static capture mode for headless previews: ?static=1 */
   const params = new URLSearchParams(location.search);
-  if (params.has('static')) document.documentElement.classList.add('static');
 
-  /* ---------- scale fixed-size stage canvases ---------- */
-  const scalers = [
-    { stage: document.getElementById('labStage'), canvas: document.getElementById('labCanvas'), w: 720, h: 400 },
-  ].filter(s => s.stage && s.canvas);
-
-  function fitStage(s) {
-    const rect = s.stage.getBoundingClientRect();
-    const k = rect.width / s.w;
-    s.canvas.style.transform = `scale(${k})`;
-    s.canvas.style.left = `${(rect.width - s.w * k) / 2}px`;
-    s.canvas.style.top = `${(rect.height - s.h * k) / 2}px`;
-  }
-  if ('ResizeObserver' in window) {
-    const ro = new ResizeObserver(entries => {
-      for (const e of entries) {
-        const s = scalers.find(x => x.stage === e.target);
-        if (s) fitStage(s);
+  /* ============ HERO 3D PARALLAX ============ */
+  const scene = document.getElementById('scene3d');
+  const inner = document.getElementById('sceneInner');
+  if (scene && inner) {
+    let tx = 0, ty = 0, cx = 0, cy = 0;
+    let hovering = false;
+    scene.addEventListener('pointermove', e => {
+      const r = scene.getBoundingClientRect();
+      tx = ((e.clientX - r.left) / r.width - 0.5) * 2;
+      ty = ((e.clientY - r.top) / r.height - 0.5) * 2;
+      hovering = true;
+    });
+    scene.addEventListener('pointerleave', () => {
+      hovering = false;
+      tx = 0; ty = 0;
+    });
+    const tick = t => {
+      if (!hovering) {
+        // gentle idle float
+        tx = Math.sin(t * 0.00035) * 0.35;
+        ty = Math.cos(t * 0.00028) * 0.28;
       }
-    });
-    scalers.forEach(s => ro.observe(s.stage));
-  }
-  window.addEventListener('resize', () => scalers.forEach(fitStage));
-  scalers.forEach(fitStage);
-
-  /* ---------- nav ---------- */
-  const navWrap = document.querySelector('.nav-wrap');
-  const menuBtn = document.getElementById('menuBtn');
-  const navLinks = document.getElementById('navLinks');
-  const onScroll = () => {
-    if (navWrap) navWrap.classList.toggle('scrolled', window.scrollY > 24);
-  };
-  window.addEventListener('scroll', onScroll, { passive: true });
-  onScroll();
-  if (menuBtn && navLinks) {
-    menuBtn.addEventListener('click', () => {
-      const open = navLinks.classList.toggle('open');
-      menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    });
-    navLinks.querySelectorAll('a').forEach(a => a.addEventListener('click', () => {
-      navLinks.classList.remove('open');
-      menuBtn.setAttribute('aria-expanded', 'false');
-    }));
-    document.addEventListener('click', e => {
-      if (!navLinks.contains(e.target) && !menuBtn.contains(e.target)) {
-        navLinks.classList.remove('open');
-        menuBtn.setAttribute('aria-expanded', 'false');
-      }
-    });
+      cx += (tx - cx) * 0.075;
+      cy += (ty - cy) * 0.075;
+      inner.style.setProperty('--ry', (-11 + cx * 12).toFixed(2) + 'deg');
+      inner.style.setProperty('--rx', (7 - cy * 9).toFixed(2) + 'deg');
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
   }
 
-  /* ---------- reveal on scroll ---------- */
-  const reveals = document.querySelectorAll('.reveal');
-  if ('IntersectionObserver' in window && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    const io = new IntersectionObserver(entries => {
-      entries.forEach(e => {
-        if (e.isIntersecting) {
-          e.target.classList.add('in');
-          io.unobserve(e.target);
-        }
+  /* ============ 3D COVERFLOW ============ */
+  const cfStage = document.getElementById('cfStage');
+  if (cfStage) {
+    const slides = Array.from(cfStage.querySelectorAll('.slide'));
+    const dotsWrap = document.getElementById('cfDots');
+    const capEl = document.getElementById('cfCap');
+    const prev = document.getElementById('cfPrev');
+    const next = document.getElementById('cfNext');
+    let idx = 0;
+    if (params.has('slide')) {
+      const n = parseInt(params.get('slide'), 10);
+      if (Number.isFinite(n)) idx = ((n % slides.length) + slides.length) % slides.length;
+    }
+    let timer = null;
+    const dots = slides.map((_, i) => {
+      const d = document.createElement('button');
+      d.type = 'button';
+      d.setAttribute('aria-label', `第 ${i + 1} 张`);
+      d.addEventListener('click', () => { go(i); });
+      dotsWrap.appendChild(d);
+      return d;
+    });
+
+    function layout() {
+      const w = cfStage.clientWidth || 1000;
+      const offset = Math.min(w * 0.29, 310);
+      slides.forEach((s, i) => {
+        const off = i - idx;
+        const abs = Math.abs(off);
+        const x = off * offset;
+        const z = -Math.min(abs, 3) * 200;
+        const ry = -off * 38;
+        const sc = 1 - Math.min(abs, 3) * 0.05;
+        s.style.transform = `translate(-50%, -50%) translate3d(${x}px, 0, ${z}px) rotateY(${ry}deg) scale(${sc})`;
+        s.style.opacity = abs > 2 ? '0' : (off === 0 ? '1' : '0.58');
+        s.style.zIndex = String(30 - abs);
+        s.style.filter = off === 0 ? 'none' : `brightness(${Math.max(.45, .76 - abs * .1)}) saturate(.88)`;
+        s.style.pointerEvents = abs > 2 ? 'none' : 'auto';
+        s.classList.toggle('active', off === 0);
       });
-    }, { threshold: 0.12, rootMargin: '0px 0px -6% 0px' });
-    reveals.forEach(el => io.observe(el));
-  } else {
-    reveals.forEach(el => el.classList.add('in'));
+      dots.forEach((d, i) => d.classList.toggle('on', i === idx));
+      if (capEl) {
+        const fc = slides[idx].querySelector('figcaption');
+        capEl.textContent = fc ? fc.textContent : '';
+      }
+    }
+    function go(i) {
+      const n = slides.length;
+      idx = ((i % n) + n) % n;
+      layout();
+      restart();
+    }
+    function restart() {
+      window.clearInterval(timer);
+      timer = window.setInterval(() => { idx = (idx + 1) % slides.length; layout(); }, 5200);
+    }
+    slides.forEach((s, i) => {
+      s.addEventListener('click', () => {
+        if (i === idx) { idx = (idx + 1) % slides.length; layout(); restart(); }
+        else { go(i); }
+      });
+    });
+    if (prev) prev.addEventListener('click', () => go(idx - 1));
+    if (next) next.addEventListener('click', () => go(idx + 1));
+    cfStage.addEventListener('pointerenter', () => window.clearInterval(timer));
+    cfStage.addEventListener('pointerleave', restart);
+    // swipe support
+    let downX = null;
+    cfStage.addEventListener('pointerdown', e => { downX = e.clientX; });
+    cfStage.addEventListener('pointerup', e => {
+      if (downX === null) return;
+      const dx = e.clientX - downX;
+      downX = null;
+      if (Math.abs(dx) > 42) go(idx + (dx < 0 ? 1 : -1));
+    });
+    window.addEventListener('resize', layout);
+    layout();
+    restart();
   }
 
-  /* ---------- pointer spotlight on cards ---------- */
-  document.querySelectorAll('.spot').forEach(card => {
-    card.addEventListener('pointermove', e => {
-      const r = card.getBoundingClientRect();
-      card.style.setProperty('--mx', `${((e.clientX - r.left) / r.width * 100).toFixed(1)}%`);
-      card.style.setProperty('--my', `${((e.clientY - r.top) / r.height * 100).toFixed(1)}%`);
-    });
-  });
-
-  /* ---------- glass lab ---------- */
-  const lab = document.querySelector('.lab');
-  if (lab) {
-    const hexToRgb = hex => {
+  /* ============ LIVE MATERIAL ============ */
+  const matStage = document.getElementById('matStage');
+  if (matStage) {
+    const hexRgb = hex => {
       const h = hex.replace('#', '');
-      const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
+      const n = parseInt(h, 16);
       return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
     };
-    lab.querySelectorAll('.seg-btn[data-mat]').forEach(btn => {
+    const setActive = (sel, node) => {
+      matStage.parentElement.querySelectorAll(sel).forEach(b => b.classList.toggle('on', b === node));
+    };
+    matStage.parentElement.querySelectorAll('[data-mat]').forEach(btn => {
+      if (btn === matStage) return;
       btn.addEventListener('click', () => {
-        lab.dataset.material = btn.dataset.mat;
-        lab.querySelectorAll('.seg-btn[data-mat]').forEach(b => b.classList.toggle('is-active', b === btn));
+        matStage.dataset.mat = btn.dataset.mat;
+        setActive('button[data-mat]', btn);
       });
     });
-    lab.querySelectorAll('.seg-btn[data-scene]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        lab.dataset.scene = btn.dataset.scene;
-        lab.querySelectorAll('.seg-btn[data-scene]').forEach(b => b.classList.toggle('is-active', b === btn));
-      });
-    });
-    lab.querySelectorAll('.swatch').forEach(btn => {
+    matStage.parentElement.querySelectorAll('button[data-accent]').forEach(btn => {
       btn.addEventListener('click', () => {
         const a = btn.dataset.accent;
         const b = btn.dataset.accent2 || a;
-        lab.style.setProperty('--lab-accent', a);
-        lab.style.setProperty('--lab-accent-2', b);
-        lab.style.setProperty('--lab-accent-rgb', hexToRgb(a).join(', '));
-        lab.querySelectorAll('.swatch').forEach(s => s.classList.toggle('is-active', s === btn));
+        matStage.style.setProperty('--accent', a);
+        matStage.style.setProperty('--accent-2', b);
+        matStage.style.setProperty('--accent-rgb', hexRgb(a).join(', '));
+        setActive('button[data-accent]', btn);
       });
     });
-    // optional deep-link parameters for sharing a material preset
+    matStage.parentElement.querySelectorAll('button[data-scene]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        matStage.dataset.scene = btn.dataset.scene;
+        setActive('button[data-scene]', btn);
+      });
+    });
+
+    // pointer-driven 3D tilt with a calm idle sway
+    let targetX = 12, targetY = -16, curX = 12, curY = -16, hover = false;
+    const pMove = e => {
+      const r = matStage.getBoundingClientRect();
+      const nx = ((e.clientX - r.left) / r.width - 0.5) * 2;
+      const ny = ((e.clientY - r.top) / r.height - 0.5) * 2;
+      targetY = -16 + nx * 16;
+      targetX = 12 - ny * 12;
+      hover = true;
+    };
+    matStage.addEventListener('pointermove', pMove);
+    matStage.addEventListener('pointerleave', () => {
+      hover = false;
+      targetX = 12; targetY = -16;
+    });
+    const tick = t => {
+      if (!hover) {
+        targetX = 12 + Math.sin(t * 0.0004) * 2.2;
+        targetY = -16 + Math.cos(t * 0.00032) * 3.0;
+      }
+      curX += (targetX - curX) * 0.075;
+      curY += (targetY - curY) * 0.075;
+      matStage.style.setProperty('--mx', curX.toFixed(2) + 'deg');
+      matStage.style.setProperty('--my', curY.toFixed(2) + 'deg');
+      requestAnimationFrame(tick);
+    };
+    // optional deep-link preset: ?mat=aurora&scene=dawn&accent=%23A78BFA
     if (params.has('mat')) {
-      const b = lab.querySelector(`.seg-btn[data-mat="${params.get('mat')}"]`);
+      const b = matStage.parentElement.querySelector(`button[data-mat="${params.get('mat')}"]`);
       if (b) b.click();
     }
     if (params.has('scene')) {
-      const b = lab.querySelector(`.seg-btn[data-scene="${params.get('scene')}"]`);
+      const b = matStage.parentElement.querySelector(`button[data-scene="${params.get('scene')}"]`);
       if (b) b.click();
     }
     if (params.has('accent')) {
       const want = (params.get('accent') || '').toLowerCase();
-      const b = Array.from(lab.querySelectorAll('.swatch')).find(s => (s.dataset.accent || '').toLowerCase() === want);
+      const b = Array.from(matStage.parentElement.querySelectorAll('button[data-accent]'))
+        .find(s => (s.dataset.accent || '').toLowerCase() === want);
       if (b) b.click();
     }
-  }
-
-  /* ---------- gallery lightbox ---------- */
-  const lightbox = document.getElementById('lightbox');
-  const lbImg = document.getElementById('lbImg');
-  const lbCap = document.getElementById('lbCap');
-  const lbClose = document.getElementById('lbClose');
-  let lastFocus = null;
-
-  function openLightbox(src, cap) {
-    if (!lightbox || !lbImg) return;
-    lastFocus = document.activeElement;
-    lbImg.src = src;
-    lbImg.alt = cap || '';
-    if (lbCap) lbCap.textContent = cap || '';
-    lightbox.hidden = false;
-    requestAnimationFrame(() => lightbox.classList.add('open'));
-    document.body.style.overflow = 'hidden';
-    if (lbClose) lbClose.focus();
-  }
-  function closeLightbox() {
-    if (!lightbox) return;
-    lightbox.classList.remove('open');
-    document.body.style.overflow = '';
-    window.setTimeout(() => {
-      lightbox.hidden = true;
-      if (lbImg) lbImg.src = '';
-    }, 280);
-    if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
-  }
-  document.querySelectorAll('.g-item').forEach(fig => {
-    fig.addEventListener('click', () => openLightbox(fig.dataset.full, fig.dataset.cap));
-    fig.setAttribute('tabindex', '0');
-    fig.setAttribute('role', 'button');
-    fig.setAttribute('aria-label', `放大查看：${fig.dataset.cap || '截图'}`);
-    fig.addEventListener('keydown', e => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        openLightbox(fig.dataset.full, fig.dataset.cap);
-      }
-    });
-  });
-  if (lbClose) lbClose.addEventListener('click', closeLightbox);
-  if (lightbox) lightbox.addEventListener('click', e => {
-    if (e.target === lightbox) closeLightbox();
-  });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
-      if (lightbox && !lightbox.hidden) closeLightbox();
-      if (navLinks) navLinks.classList.remove('open');
-    }
-  });
-
-  /* ---------- copy build commands ---------- */
-  const copyBtn = document.getElementById('copyBuild');
-  const buildCmd = document.getElementById('buildCmd');
-  if (copyBtn && buildCmd) {
-    copyBtn.addEventListener('click', async () => {
-      const text = buildCmd.textContent;
-      let ok = false;
-      try {
-        if (navigator.clipboard && window.isSecureContext) {
-          await navigator.clipboard.writeText(text);
-          ok = true;
-        }
-      } catch (_) {}
-      if (!ok) {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        try { ok = document.execCommand('copy'); } catch (_) {}
-        ta.remove();
-      }
-      const old = copyBtn.textContent;
-      copyBtn.textContent = ok ? '已复制 ✓' : '请手动复制';
-      window.setTimeout(() => { copyBtn.textContent = old; }, 1600);
-    });
-  }
-
-  /* ---------- subtle stage tweak: clock minute hand ---------- */
-  const min = document.querySelector('.clock-min');
-  if (min) {
-    const now = new Date();
-    const deg = (now.getMinutes() + now.getSeconds() / 60) * 6;
-    min.style.animation = 'none';
-    min.style.transform = `rotate(${deg}deg)`;
-    min.style.transformOrigin = '50px 50px';
+    requestAnimationFrame(tick);
   }
 })();
