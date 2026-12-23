@@ -8,6 +8,7 @@
   <img alt="D3D11" src="https://img.shields.io/badge/Render-D3D11%20%7C%20DirectComposition-16A085">
   <img alt="GPU Live Glass" src="https://img.shields.io/badge/Glass-GPU%20Live%20Pipeline-7ED957">
   <img alt="License MIT" src="https://img.shields.io/badge/License-MIT-2EA44F">
+  <a href="https://3335957485wyf-spec.github.io/GlassHome/"><img alt="Official Website" src="https://img.shields.io/badge/Website-3335957485wyf--spec.github.io%2FGlassHome-7ED957?logo=googlechrome&logoColor=white"></a>
 </p>
 
 > **Glass Home 1.0.1** 是一套用 Rust 从零编写的 Windows 11 实时毛玻璃桌面套件：回收站卡片、14 种桌面小组件、Dock、顶部状态栏、Atrium 风格控制中心与应用库，共享同一条 **D3D11 + DirectComposition 实时玻璃渲染管线**。它不是静态壁纸叠加，而是把桌面像素实时抓取、反混合、模糊、折射与着色，再以原生合成窗口呈现。

@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#06110f">
+  <title>Glass Home — 让桌面拥有光与玻璃的质感</title>
+  <meta name="description" content="Glass Home 是一套用 Rust 从零构建的 Windows 11 实时毛玻璃桌面套件：回收站、14 种桌面小组件、Dock、顶部状态栏与控制中心，共享同一条 D3D11 + DirectComposition 实时玻璃管线。">
+  <meta property="og:title" content="Glass Home — Live Glass Desktop Suite for Windows 11">
+  <meta property="og:description" content="实时抓屏、自反混合、GPU 模糊与 HLSL 玻璃着色器，把 Windows 11 桌面变成一块真正会呼吸的玻璃。">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="favicon.png">
+  <link rel="stylesheet" href="site.css?v=4">
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true">
+    <div class="aurora aurora-a"></div>
+    <div class="aurora aurora-b"></div>
+    <div class="aurora aurora-c"></div>
+    <div class="grain"></div>
+  </div>
+
+  <header class="nav-wrap">
+    <nav class="nav glass" aria-label="主导航">
+      <a class="brand" href="#top" aria-label="Glass Home 首页">
+        <img src="images/logo.png" alt="" class="brand-logo">
+        <span class="brand-name">Glass Home</span>
+        <span class="brand-ver">1.0.1</span>
+      </a>
+      <div class="nav-links" id="navLinks">
+        <a href="#design">设计理念</a>
+        <a href="#lab">玻璃实验室</a>
+        <a href="#features">核心能力</a>
+        <a href="#architecture">技术架构</a>
+        <a href="#gallery">界面</a>
+        <a href="#download">下载</a>
+      </div>
+      <div class="nav-actions">
+        <a class="icon-btn" href="https://github.com/3335957485wyf-spec/GlassHome" target="_blank" rel="noopener" aria-label="GitHub 仓库">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.79 23.4c.6.1.82-.26.82-.58v-2.03c-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.49 5.92.43.37.81 1.1.81 2.22v3.29c0 .32.22.69.83.58A12 12 0 0 0 12 .5Z"/></svg>
+        </a>
+        <a class="btn btn-sm btn-primary" href="#download">下载</a>
+        <button class="menu-btn" id="menuBtn" aria-label="打开导航" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-copy">
+        <div class="eyebrow glass">
+          <span class="pulse-dot"></span>
+          Windows 11 · Live Glass Desktop Suite
+        </div>
+        <h1>让桌面，拥有<br><em>光与玻璃</em>的质感。</h1>
+        <p class="lead">
+          Glass Home 是一套用 Rust 从零构建的 Windows 11 实时毛玻璃桌面套件。
+          回收站、14 种桌面小组件、Dock、顶部状态栏与控制中心，共享同一条
+          <strong>D3D11 + DirectComposition</strong> 实时玻璃管线——不是静态壁纸贴图，
+          而是每一帧真实桌面的抓屏、反混合、模糊、折射与着色。
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary btn-lg" href="https://github.com/3335957485wyf-spec/GlassHome/releases/latest/download/GlassHome.exe">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/></svg>
+            下载 GlassHome.exe
+          </a>
+          <a class="btn btn-glass btn-lg" href="https://github.com/3335957485wyf-spec/GlassHome" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.79 23.4c.6.1.82-.26.82-.58v-2.03c-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.49 5.92.43.37.81 1.1.81 2.22v3.29c0 .32.22.69.83.58A12 12 0 0 0 12 .5Z"/></svg>
+            在 GitHub 查看源码
+          </a>
+        </div>
+        <div class="hero-meta">
+          <span>Windows 11 x64</span>
+          <span>单文件便携版</span>
+          <span>MIT License</span>
+          <span>v1.0.1</span>
+        </div>
+      </div>
+
+      <div class="hero-stage-wrap">
+        <div class="stage hero-stage" aria-label="Glass Home 1.0.1 桌面截图">
+          <img class="hero-shot" src="images/hero.jpg" alt="Glass Home 1.0.1 桌面：顶部状态栏、14 种桌面小组件、回收站胶囊与 Dock" width="1600" height="1000">
+        </div>
+        <div class="float-badge fb-a glass"><i class="dot"></i>实时背景抓取 · 非静态贴图</div>
+        <div class="float-badge fb-b glass"><i class="dot"></i>D3D11 · DirectComposition</div>
+      </div>
+    </section>
+
+    <section class="stats glass reveal" aria-label="关键数据">
+      <div><strong>14</strong><span>种桌面小组件</span></div>
+      <div><strong>30</strong><span>个 Dock 固定位</span></div>
+      <div><strong>7.3万</strong><span>行 Rust + HLSL</span></div>
+      <div><strong>249</strong><span>项测试通过</span></div>
+      <div><strong>60<span class="unit">fps</span></strong><span>弹簧动效节奏</span></div>
+    </section>
+
+    <section class="section" id="design">
+      <div class="section-head reveal">
+        <span class="kicker">01 · DESIGN LANGUAGE</span>
+        <h2>克制的光，<em>真实的玻璃。</em></h2>
+        <p>我们不想再画一层假的半透明矩形。Glass Home 的每一块玻璃，都由真实桌面像素计算而来：模糊、折射、边缘光、自适应墨色与主题色光边，共同组成一套统一而安静的视觉语言。</p>
+      </div>
+
+      <div class="bento">
+        <article class="card card-feature glass spot reveal">
+          <div class="card-copy">
+            <span class="tag">LIVE GLASS</span>
+            <h3>一块会呼吸的玻璃</h3>
+            <p>实时背景模糊与边缘折射，让每块组件都像从桌面里生长出来。文字颜色随背景明暗自适应切换，始终清晰可读。</p>
+            <ul class="ticks">
+              <li>实时 GPU 模糊 + 折射</li>
+              <li>自适应墨色（自动明暗）</li>
+              <li>主题色光边，可全局开关</li>
+            </ul>
+          </div>
+          <div class="glass-demo">
+            <div class="demo-orb o1"></div>
+            <div class="demo-orb o2"></div>
+            <div class="demo-orb o3"></div>
+            <div class="demo-glass glass">
+              <span class="demo-label">自适应墨色</span>
+              <b>22°C</b>
+              <small>实时背景 · 折射 100%</small>
+            </div>
+          </div>
+        </article>
+
+        <article class="card glass spot reveal" style="--d:.06s">
+          <span class="tag">MATERIALS</span>
+          <h3>三种玻璃质感</h3>
+          <p>晶体的通透、极光的流动、薄雾的克制，一键切换并即时作用于全部界面。</p>
+          <div class="mat-row">
+            <div class="mat mat-crystal"><span>晶体</span><small>Crystal</small></div>
+            <div class="mat mat-aurora"><span>极光</span><small>Aurora</small></div>
+            <div class="mat mat-mist"><span>薄雾</span><small>Mist</small></div>
+          </div>
+        </article>
+
+        <article class="card glass spot reveal" style="--d:.12s">
+          <span class="tag">ACCENT</span>
+          <h3>光，只留在边缘</h3>
+          <p>移除了玻璃上多余的斜向高光。只保留低饱和主题色光边与柔和极光，让内容成为主角。</p>
+          <div class="swatches" aria-hidden="true">
+            <span style="--c:#9BE564"></span><span style="--c:#5CC8FF"></span><span style="--c:#A78BFA"></span>
+            <span style="--c:#FF8A8A"></span><span style="--c:#FFC466"></span><span style="--c:#45D6B1"></span>
+          </div>
+        </article>
+
+        <article class="card glass spot reveal" style="--d:.06s">
+          <span class="tag">MOTION</span>
+          <h3>弹簧驱动的节奏</h3>
+          <p>所有悬停、弹跳与面板过渡均由固定子步长的阻尼弹簧驱动，稳定 60fps。</p>
+          <div class="spring-demo"><i></i></div>
+        </article>
+
+        <article class="card glass spot reveal" style="--d:.12s">
+          <span class="tag">ICONOGRAPHY</span>
+          <h3>Lucide 线性图标</h3>
+          <p>全套界面小图标采用开源 Lucide 24px 网格图标，以 128px 掩码内嵌、按主题色实时着色。</p>
+          <div class="icon-row" aria-hidden="true">
+            <span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+            <span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></span>
+            <span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg></span>
+            <span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
+          </div>
+        </article>
+
+        <article class="card card-wide glass spot reveal" style="--d:.18s">
+          <span class="tag">GEOMETRY</span>
+          <h3>圆角、留白与秩序</h3>
+          <p>大圆角胶囊、统一栅格与对称留白；桌面组件网格与状态栏左右边缘严格对齐，让秩序感藏在细节里。</p>
+          <div class="radius-row" aria-hidden="true">
+            <span class="r-pill"></span><span class="r-card"></span><span class="r-circle"></span><span class="r-dock"></span>
+          </div>
+        </article>
+
+        <article class="card glass spot reveal" style="--d:.24s">
+          <span class="tag">NATIVE</span>
+          <h3>为 Windows 11 而生</h3>
+          <p>支持每显示器 DPI、全屏应用与原生 Win32 集成；无遥测，配置只保存在本地。</p>
+          <div class="f-visual"><span class="chip">高 DPI</span><span class="chip ghost">全屏边缘唤出</span><span class="chip ghost">无遥测</span></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="lab">
+      <div class="section-head reveal">
+        <span class="kicker">02 · GLASS LAB</span>
+        <h2>亲手调一块<em>只属于你的玻璃。</em></h2>
+        <p>和设置页「外观」里的参数一样：切换玻璃风格、主题色与场景，观察背景、模糊、光边与文字墨色如何一起变化。</p>
+      </div>
+
+      <div class="lab glass reveal" id="labBox" data-material="crystal" data-scene="forest">
+        <div class="lab-stage" id="labStage">
+          <div class="lab-canvas" id="labCanvas">
+            <div class="scene scene-lab">
+              <div class="scene-glow"></div>
+              <div class="scene-ridge r1"></div>
+              <div class="scene-ridge r2"></div>
+              <div class="scene-water"></div>
+            </div>
+            <div class="lab-aurora"></div>
+            <div class="lab-status glass-sample">
+              <span class="m-weather">☁ -0°C 阴</span>
+              <span class="lab-clock">21:53 <small>12月23日 周三</small></span>
+              <span class="lab-dots"><i></i><i></i><i></i></span>
+            </div>
+            <div class="lab-card glass-sample">
+              <div class="lab-card-top"><span class="mini-ico folder">▱</span><b>Design Assets</b><span class="m-count">6 +</span></div>
+              <div class="lab-files">
+                <div class="lab-file"><span class="doc doc-blue">W</span><em>Roadmap.docx</em></div>
+                <div class="lab-file"><span class="doc doc-red">PDF</span><em>Brief.pdf</em></div>
+                <div class="lab-file"><span class="doc doc-green">▣</span><em>Cover.png</em></div>
+                <div class="lab-file"><span class="doc doc-gold">▤</span><em>Assets.zip</em></div>
+              </div>
+            </div>
+            <div class="lab-task glass-sample">
+              <div class="lab-task-row"><i class="check">✓</i><span><b>下载中 · Chrome</b><small>正在下载 update.zip</small></span><strong>45%</strong></div>
+              <div class="lab-bar"><i></i></div>
+            </div>
+            <div class="lab-dock glass-sample">
+              <span class="dock-item d2">G</span><span class="dock-item d5">e</span><span class="dock-item d7">Z</span>
+              <span class="dock-item d8">微</span><span class="dock-sep"></span><span class="dock-item d11 d-plus">+</span>
+            </div>
+          </div>
+        </div>
+
+        <aside class="lab-panel">
+          <div class="lab-group">
+            <label>玻璃风格</label>
+            <div class="seg" role="group" aria-label="玻璃风格">
+              <button class="seg-btn is-active" data-mat="crystal">晶体 <small>Crystal</small></button>
+              <button class="seg-btn" data-mat="aurora">极光 <small>Aurora</small></button>
+              <button class="seg-btn" data-mat="mist">薄雾 <small>Mist</small></button>
+            </div>
+          </div>
+          <div class="lab-group">
+            <label>主题强调色</label>
+            <div class="lab-swatches" role="group" aria-label="主题强调色">
+              <button class="swatch is-active" data-accent="#9BE564" data-accent2="#5FCB8A" style="--c:#9BE564" aria-label="青柠"></button>
+              <button class="swatch" data-accent="#5CC8FF" data-accent2="#6D8BFF" style="--c:#5CC8FF" aria-label="晴空蓝"></button>
+              <button class="swatch" data-accent="#A78BFA" data-accent2="#E879F9" style="--c:#A78BFA" aria-label="暮紫"></button>
+              <button class="swatch" data-accent="#FF8A8A" data-accent2="#FFB07A" style="--c:#FF8A8A" aria-label="珊瑚"></button>
+              <button class="swatch" data-accent="#FFC466" data-accent2="#FF9F43" style="--c:#FFC466" aria-label="琥珀"></button>
+              <button class="swatch" data-accent="#45D6B1" data-accent2="#5CC8FF" style="--c:#45D6B1" aria-label="松石绿"></button>
+            </div>
+          </div>
+          <div class="lab-group">
+            <label>桌面场景</label>
+            <div class="seg seg-2" role="group" aria-label="桌面场景">
+              <button class="seg-btn is-active" data-scene="forest">深林湖泊</button>
+              <button class="seg-btn" data-scene="dawn">晨雾天光</button>
+            </div>
+          </div>
+          <div class="lab-note glass">
+            <span class="pulse-dot"></span>
+            <p><b>实时材质</b><br>切换时，模糊半径、饱和度、玻璃折射、主题色光边与进度条颜色同步变化——和客户端里一样。</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="section-head reveal">
+        <span class="kicker">03 · CAPABILITIES</span>
+        <h2>不是装饰，是每天<em>都会用到的桌面。</em></h2>
+        <p>从回收文件到切换窗口，Glass Home 用一致的玻璃语言重做了 Windows 桌面上最常用的几件事。</p>
+      </div>
+
+      <div class="features">
+        <article class="feature glass spot reveal">
+          <div class="f-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>
+          </div>
+          <h3>实时毛玻璃回收站</h3>
+          <p>拖入文件即移入回收站，支持清空确认、尺寸切换、数量与容量展示；可自由放置或磁吸到 Dock 上方与两侧。</p>
+          <div class="f-visual recycle-visual"><span class="trash-orb">🗑</span><span class="chip">拖入回收</span><span class="chip ghost">吸附 Dock</span></div>
+        </article>
+
+        <article class="feature glass spot reveal" style="--d:.05s">
+          <div class="f-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>
+          </div>
+          <h3>14 种桌面小组件</h3>
+          <p>时钟、日历、天气、系统、网络、蓝牙、电量、音乐、照片、备忘、提醒、文件与应用收纳盒，网格拖拽、磁吸对齐、实时让位。</p>
+          <div class="f-visual widget-visual"><span>21:53</span><span>23</span><span>-1°</span><span>17%</span><span>♪</span><span>▤</span></div>
+        </article>
+
+        <article class="feature glass spot reveal" style="--d:.1s">
+          <div class="f-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M8 13h8"/></svg>
+          </div>
+          <h3>GlassDock 文件收纳盒</h3>
+          <p>可同时添加多个独立实例、自定义文件夹、图标/列表视图、排序筛选与内联重命名；左键橡皮筋框选多选，拖出即真实移动文件。</p>
+          <div class="f-visual file-visual"><span>PDF</span><span>DOCX</span><span>FIG</span><span>ZIP</span></div>
+        </article>
+
+        <article class="feature glass spot reveal" style="--d:.15s">
+          <div class="f-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M7 9h4M7 12h2"/></svg>
+          </div>
+          <h3>Dock 与窗口预览</h3>
+          <p>固定应用、运行中应用自动入列，悬停 170ms 显现后台窗口缩略图；任务进度与完成亮点徽标，原生任务栏可隐藏并由独立 watchdog 守护。</p>
+          <div class="f-visual dock-visual">
+            <span class="dv-item"></span><span class="dv-item active"></span><span class="dv-item"></span><span class="dv-item"></span><span class="dv-dot"></span>
+          </div>
+        </article>
+
+        <article class="feature glass spot reveal" style="--d:.05s">
+          <div class="f-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="7" rx="3.5"/><path d="M6 7.5h3M15 7.5h3M12 11v9M8 20h8"/></svg>
+          </div>
+          <h3>顶部状态栏与任务胶囊</h3>
+          <p>天气、时间农历、系统、电池与媒体一栏掌握；自动扫描窗口标题与原生进度条，展示下载进度与完成提醒；三种显示模式与全屏边缘锁存唤出。</p>
+          <div class="f-visual task-visual">
+            <div class="tv-row"><span>✓ 下载完成 · Chrome</span><b>100%</b></div>
+            <div class="tv-bar"><i></i></div>
+          </div>
+        </article>
+
+        <article class="feature glass spot reveal" style="--d:.1s">
+          <div class="f-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+          </div>
+          <h3>Atrium 控制中心</h3>
+          <p>统一磨砂材质的控制中心与顶部详情面板：Wi-Fi / 蓝牙直达系统设置，投屏、台前调度、深色模式、截图、隐藏桌面图标与亮度音量滑块。</p>
+          <div class="f-visual cc-visual"><span class="cc-tile">Wi-Fi</span><span class="cc-tile">蓝牙</span><span class="cc-tile on">台前调度</span><span class="cc-round">☾</span><span class="cc-round">🔔</span></div>
+        </article>
+
+        <article class="feature feature-wide glass spot reveal" style="--d:.15s">
+          <div class="f-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/><path d="m17 15 2 2-2 2"/></svg>
+          </div>
+          <div>
+            <h3>完整桌面壳层</h3>
+            <p>应用库、隐藏托盘面板、<kbd>Alt</kbd> + <kbd>`</kbd> 窗口切换器、专属顶部面板与设置控制台。每一个弹层都带预乘 alpha 的淡入淡出，悬停状态与命中区域来自同一份布局计算。</p>
+          </div>
+          <div class="f-visual shell-visual"><span>应用库</span><span>隐藏托盘</span><span>Alt + `</span><span>设置控制台</span><span>顶部面板</span></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="architecture">
+      <div class="section-head reveal">
+        <span class="kicker">04 · ENGINEERING</span>
+        <h2>把一帧桌面，<em>算成一块玻璃。</em></h2>
+        <p>Glass Home 没有使用系统 Acrylic 或静态壁纸截图，而是自己实现了一条 GPU 实时玻璃管线：抓取真实屏幕、扣掉自己、补洞、模糊、着色，再交给 DirectComposition 呈现。</p>
+      </div>
+
+      <div class="arch glass reveal">
+        <div class="arch-pipeline">
+          <div class="pipe-step">
+            <span class="step-no">01</span>
+            <div><b>GDI Grabber</b><small>多目标矩形抓屏 · 增量上传 · 相邻区域合并</small></div>
+          </div>
+          <div class="pipe-arrow"></div>
+          <div class="pipe-step">
+            <span class="step-no">02</span>
+            <div><b>Self-Unblend</b><small>呈现帧 ring · 反混合还原窗口后的真实桌面</small></div>
+          </div>
+          <div class="pipe-arrow"></div>
+          <div class="pipe-step">
+            <span class="step-no">03</span>
+            <div><b>Hole Fill + Blur</b><small>空洞修补 · GPU 分离模糊 · 自适应墨色采样</small></div>
+          </div>
+          <div class="pipe-arrow"></div>
+          <div class="pipe-step">
+            <span class="step-no">04</span>
+            <div><b>glass.hlsl</b><small>折射 · 边缘光 · 材质浓度 · 主题色 tint · 极光</small></div>
+          </div>
+          <div class="pipe-arrow"></div>
+          <div class="pipe-step">
+            <span class="step-no">05</span>
+            <div><b>DirectComposition</b><small>UI 纹理叠加 · 双缓冲交换链 · 零重绘闪烁</small></div>
+          </div>
+        </div>
+
+        <div class="arch-grid">
+          <div class="arch-code">
+            <div class="code-head"><span class="cd r"></span><span class="cd y"></span><span class="cd g"></span><b>src/gfx/gpu/glass.rs</b></div>
+<pre><code><span class="c">// 每一帧：真实桌面 → 一块玻璃</span>
+<span class="k">let</span> backdrop = gpu.backdrop(target, rect, size, sigma)?;
+<span class="k">let</span> ink = gpu.ink(&amp;backdrop.blurred, band, tint)?;
+
+glass.paint(
+    &amp;mut gpu, &amp;widget.glass, &amp;spec,
+    Some((&amp;backdrop.srv, w, h)),
+    Some(&amp;backdrop.blurred),
+)?;
+
+presenter.present(&amp;composite)?; <span class="c">// DirectComposition</span></code></pre>
+          </div>
+          <ul class="arch-points">
+            <li><b>不截壁纸，抓真实画面</b><span>每个组件拥有独立抓屏槽位，窗口、视频与动态壁纸都会实时进入玻璃。</span></li>
+            <li><b>把自己从抓屏里“减”掉</b><span>以最近呈现帧 ring 做 GPU 反混合，避免半透明组件在互相叠加时留下鬼影与光环。</span></li>
+            <li><b>动画期间延迟发布</b><span>Dock 悬停只消费增量上传，静止后用与当前帧一致的抓屏反混合，消除图标后的白色光环。</span></li>
+            <li><b>GPU 优先，CPU 兜底</b><span>Direct3D 11 不可用或连续出错时，自动回退到 tiny-skia + 分层窗口的 CPU 玻璃路径。</span></li>
+            <li><b>克制的系统集成</b><span>z-order 栈管理、全屏检测、AppBar 预留、任务栏 watchdog、OLE CF_HDROP 与窗口观察器均以最小侵入实现。</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="tech-strip reveal">
+        <div class="tech-pill glass"><b>D3D11</b><span>渲染与计算</span></div>
+        <div class="tech-pill glass"><b>DirectComposition</b><span>合成呈现</span></div>
+        <div class="tech-pill glass"><b>HLSL</b><span>玻璃着色器</span></div>
+        <div class="tech-pill glass"><b>Rust 2021</b><span>零 GC · 原生 Win32</span></div>
+        <div class="tech-pill glass"><b>249 tests</b><span>clippy 零警告</span></div>
+      </div>
+    </section>
+
+    <section class="section" id="gallery">
+      <div class="section-head reveal">
+        <span class="kicker">05 · GALLERY</span>
+        <h2>看看它在<em>真实桌面上</em>的样子。</h2>
+        <p>全部画面来自 Glass Home 1.0.1 实机截图。点击图片可放大查看。</p>
+      </div>
+      <div class="gallery-grid">
+        <figure class="g-item glass reveal" data-full="images/hero.jpg" data-cap="桌面总览 · 状态栏 / 桌面组件 / Dock">
+          <img src="images/hero.jpg" alt="Glass Home 桌面总览" loading="lazy">
+          <figcaption><b>桌面总览</b><span>状态栏 · 14 种组件 · Dock 与胶囊气泡</span></figcaption>
+        </figure>
+        <figure class="g-item glass reveal" style="--d:.05s" data-full="images/control-center.jpg" data-cap="Atrium 控制中心 · 统一磨砂材质与光感">
+          <img src="images/control-center.jpg" alt="Atrium 控制中心" loading="lazy">
+          <figcaption><b>Atrium 控制中心</b><span>统一材质与光感状态</span></figcaption>
+        </figure>
+        <figure class="g-item glass reveal" style="--d:.1s" data-full="images/settings-appearance.jpg" data-cap="外观设置 · 玻璃风格 / 材质 / 主题色">
+          <img src="images/settings-appearance.jpg" alt="外观设置" loading="lazy">
+          <figcaption><b>外观设置</b><span>玻璃风格、材质与主题色</span></figcaption>
+        </figure>
+        <figure class="g-item glass reveal" style="--d:.05s" data-full="images/widget-gallery.jpg" data-cap="小组件库 · 14 种组件与 Dock 吸附预览">
+          <img src="images/widget-gallery.jpg" alt="小组件库" loading="lazy">
+          <figcaption><b>小组件库</b><span>14 种组件的桌面与 Dock 预览</span></figcaption>
+        </figure>
+        <figure class="g-item glass reveal" style="--d:.15s" data-full="images/dock.jpg" data-cap="Dock 与固定气泡 · 实时玻璃">
+          <img src="images/dock.jpg" alt="Dock 与固定气泡" loading="lazy">
+          <figcaption><b>Dock 与气泡</b><span>圆角胶囊与实时玻璃</span></figcaption>
+        </figure>
+        <figure class="g-item g-strip glass reveal" style="--d:.1s" data-full="images/status-bar.jpg" data-cap="顶部状态栏 · 实时背景玻璃">
+          <img src="images/status-bar.jpg" alt="顶部状态栏" loading="lazy">
+          <figcaption><b>顶部状态栏</b><span>实时背景玻璃与自适应墨色</span></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="download">
+      <div class="download glass reveal">
+        <div class="dl-glow" aria-hidden="true"></div>
+        <img src="images/logo.png" alt="" class="dl-logo">
+        <span class="kicker">06 · DOWNLOAD</span>
+        <h2>把这一层玻璃，<em>放到你的桌面上。</em></h2>
+        <p>Windows 11 x64 · 便携版 · 无需安装。配置与缓存只保存在 <code>%LOCALAPPDATA%\GlassHome\</code>。</p>
+        <div class="dl-actions">
+          <a class="btn btn-primary btn-lg" href="https://github.com/3335957485wyf-spec/GlassHome/releases/latest/download/GlassHome.exe">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/></svg>
+            下载 GlassHome.exe
+          </a>
+          <a class="btn btn-glass btn-lg" href="https://github.com/3335957485wyf-spec/GlassHome/releases/latest/download/glass-home-1.0.1.zip">
+            下载完整便携包 .zip
+          </a>
+        </div>
+        <div class="dl-meta">
+          <span>v1.0.1</span><span>约 3.2 MB</span><span>MIT License</span>
+          <a href="https://github.com/3335957485wyf-spec/GlassHome/releases" target="_blank" rel="noopener">查看 Release 记录 ↗</a>
+        </div>
+        <div class="build-box">
+          <div class="build-head"><span>从源码构建</span><button id="copyBuild" type="button">复制命令</button></div>
+<pre><code id="buildCmd">cargo clippy --all-targets
+cargo test
+cargo build --release
+python tools\embed_icon.py target\release\GlassHome.exe assets\taskbar.ico dist\GlassHome.exe</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <a class="brand" href="#top">
+        <img src="images/logo.png" alt="" class="brand-logo">
+        <span class="brand-name">Glass Home</span>
+      </a>
+      <p>用 Rust、D3D11 与 DirectComposition 做的一块会呼吸的玻璃。</p>
+      <div class="footer-links">
+        <a href="https://github.com/3335957485wyf-spec/GlassHome" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/3335957485wyf-spec/GlassHome/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/3335957485wyf-spec/GlassHome/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+        <a href="https://lucide.dev" target="_blank" rel="noopener">Lucide Icons</a>
+      </div>
+      <small>© 2026 Glass Home contributors · Windows 11 · 高 DPI · 无遥测</small>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" hidden>
+    <button class="lb-close" id="lbClose" aria-label="关闭预览">✕</button>
+    <img id="lbImg" src="" alt="">
+    <p id="lbCap"></p>
+  </div>
+
+  <script src="site.js?v=4"></script>
+</body>
+</html>
