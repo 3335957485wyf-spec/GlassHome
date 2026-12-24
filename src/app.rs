@@ -174,6 +174,17 @@ impl Win {
         })
     }
 
+    /// Switches the window to DirectComposition presentation and releases the
+    /// layered-window GDI DIB + its BGRA staging buffer (0 until the CPU
+    /// fallback ever presents through the composition swap chain).
+    fn attach_gpu(&mut self, presenter: Presenter) {
+        self.gpu = Some(presenter);
+        let opacity = self.surface.opacity;
+        self.surface = LayeredSurface::empty();
+        self.surface.opacity = opacity;
+        self.snap = None;
+    }
+
     /// Window-level opacity for fade animations (GPU compositions use the
     /// visual's opacity; layered fallbacks update SourceConstantAlpha).
     fn set_opacity(&mut self, opacity: f32) {
@@ -201,7 +212,13 @@ impl Win {
         let (Some(p), Some(u)) = (Pixmap::new(ww, wh), Pixmap::new(ww, wh)) else {
             return false;
         };
-        if !self.surface.resize(ww as usize, wh as usize) {
+        if self.gpu.is_some() {
+            // Composition windows render through DirectComposition; keep the
+            // layered surface empty instead of reallocating a DIB per resize.
+            let opacity = self.surface.opacity;
+            self.surface = LayeredSurface::empty();
+            self.surface.opacity = opacity;
+        } else if !self.surface.resize(ww as usize, wh as usize) {
             return false;
         }
         if let Some(gpu) = &mut self.gpu {
@@ -1719,7 +1736,7 @@ impl App {
             match sys.attach(hwnd, ww, wh) {
                 Ok((wg, presenter)) => {
                     sys.widgets[TARGET_CARD] = Some(wg);
-                    app.card.gpu = Some(presenter);
+                    app.card.attach_gpu(presenter);
                 }
                 Err(e) => {
                     crate::log_info!("gpu pipeline: swap chain of the card window failed: {e}")
@@ -9114,7 +9131,9 @@ impl App {
                 gpu: self.card.gpu.take(),
             };
             // rebuild the GDI surface at the new size (LayeredSurface::resize keeps the same HDC)
-            self.card.surface.resize(ww as usize, wh as usize);
+            if self.card.gpu.is_none() {
+                self.card.surface.resize(ww as usize, wh as usize);
+            }
         }
         self.card.pos = (
             (cx * self.scale - ww as f32 * 0.5).round() as i32,
@@ -9228,7 +9247,7 @@ impl App {
             match g.attach(hwnd, w, h) {
                 Ok((wg, presenter)) => {
                     g.widgets[target] = Some(wg);
-                    win.gpu = Some(presenter);
+                    win.attach_gpu(presenter);
                 }
                 Err(e) => failure = Some(e),
             }
@@ -9340,24 +9359,24 @@ impl App {
             match t {
                 TARGET_STATUS => {
                     if let Some(sb) = &mut self.status_bar {
-                        sb.gpu = Some(p);
+                        sb.attach_gpu(p);
                     }
                 }
                 TARGET_DOCK => {
                     if let Some(d) = &mut self.dock {
-                        d.win.gpu = Some(p);
+                        d.win.attach_gpu(p);
                     }
                 }
                 t if t >= WIDGET_TARGET_BASE => {
                     if let Some(d) = self.desk.iter_mut().find(|d| WIDGET_TARGET_BASE + d.slot == t) {
-                        d.win.gpu = Some(p);
+                        d.win.attach_gpu(p);
                     } else if let Some(d) =
                         self.dock_pins.iter_mut().find(|d| WIDGET_TARGET_BASE + d.slot == t)
                     {
-                        d.win.gpu = Some(p);
+                        d.win.attach_gpu(p);
                     }
                 }
-                _ => self.card.gpu = Some(p),
+                _ => self.card.attach_gpu(p),
             }
         }
         // Every plane belonged to the old device: grab everything again.

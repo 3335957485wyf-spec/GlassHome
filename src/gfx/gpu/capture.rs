@@ -60,6 +60,14 @@ pub struct PlaneGpu {
 }
 
 /// Per-widget working set of the un-blend passes.
+///
+/// The per-pixel textures stay compact so a wide status bar / Dock capture
+/// doesn't hold tens of megabytes of float scratch per widget: the candidate
+/// error masks `m` and the change map `d` are RGBA16F (`m.x` is quarter-scaled
+/// by the shader and rescaled on readback), and hole filling reuses the two
+/// un-chosen candidate estimates instead of keeping a dedicated `fill` pair.
+/// Only `screen` (the grab) and `plane_rt` (the published backdrop) live for
+/// the lifetime of the widget.
 pub struct TargetCapture {
     /// The desktop grab of the plane rectangle (BGRA8).
     screen: Rt,
@@ -70,7 +78,6 @@ pub struct TargetCapture {
     last: [Rt; 4],
     /// The four statistic rows packed into one texture for a single readback.
     stats: Rt,
-    fill: [Rt; 2],
     avg: Rt,
     plane_rt: Rt,
     pub plane: Option<PlaneGpu>,
@@ -79,7 +86,6 @@ pub struct TargetCapture {
     pub gen: u64,
     /// Consecutive grabs in which no candidate matched the screen.
     pub misses: u32,
-    bytes: Vec<u8>,
 }
 
 impl TargetCapture {
@@ -89,37 +95,42 @@ impl TargetCapture {
         Self {
             screen: Rt::new(dev, 1, 1, BGRA, false, true).expect("1x1 texture"),
             est: [f16(), f16(), f16()],
-            m: std::array::from_fn(|_| {
-                Rt::new(dev, 1, 1, RGBA32F, true, true).expect("1x1 render target")
-            }),
-            d: Rt::new(dev, 1, 1, RGBA32F, true, true).expect("1x1 render target"),
+            // Quarter-scaled error sums fit half floats even after block reduction.
+            m: [f16(), f16(), f16()],
+            d: f16(),
             small: [f32(), f32(), f32(), f32()],
             last: [f32(), f32(), f32(), f32()],
             stats: Rt::new(dev, 1, 4, RGBA32F, true, false).expect("1x4 render target"),
-            fill: [f16(), f16()],
             avg: f32(),
             plane_rt: Rt::new(dev, 1, 1, BGRA, true, true).expect("1x1 render target"),
             plane: None,
             rect: (0, 0, 0, 0),
             gen: 0,
             misses: 0,
-            bytes: Vec::new(),
         }
     }
 
     fn ensure(&mut self, dev: &ID3D11Device, w: u32, h: u32) -> Result<(), String> {
-        for t in self.est.iter_mut().chain(self.fill.iter_mut()) {
+        for t in self.est.iter_mut() {
             t.ensure(dev, w, h, RGBA16F)?;
         }
         for t in self.m.iter_mut() {
-            t.ensure(dev, w, h, RGBA32F)?;
+            t.ensure(dev, w, h, RGBA16F)?;
         }
-        self.d.ensure(dev, w, h, RGBA32F)?;
+        self.d.ensure(dev, w, h, RGBA16F)?;
         let (sw, sh) = (w.div_ceil(BLOCK), h.div_ceil(BLOCK));
         for t in self.small.iter_mut() {
             t.ensure(dev, sw, sh, RGBA32F)?;
         }
         Ok(())
+    }
+
+    /// Reuses the two candidate estimates that were not picked as the hole
+    /// fill ping-pong pair. Valid because `publish` runs immediately after the
+    /// `probe` that chose `k`, and the next probe overwrites all three `est`
+    /// targets anyway.
+    fn fill_scratch(k: usize) -> (usize, usize) {
+        ((k + 1) % RING, (k + 2) % RING)
     }
 
     /// Uploads a desktop grab (`0xAARRGGBB` words, `w x h`) into the widget's
@@ -131,12 +142,12 @@ impl TargetCapture {
         if self.screen.ensure(&gpu.device, w, h, BGRA).is_err() {
             return false;
         }
-        self.bytes.clear();
-        self.bytes.reserve(words.len() * 4);
-        for s in words.iter() {
-            self.bytes.extend_from_slice(&s.to_le_bytes());
-        }
-        self.screen.upload(&gpu.ctx, &self.bytes, w as usize * 4);
+        // `0xAARRGGBB` words are laid out B, G, R, A in little-endian memory
+        // (BGRA8), so upload them in place instead of copying into a staging
+        // Vec. The texture upload accepts `words.len() * 4` bytes with pitch w*4.
+        let n = (w * h) as usize * 4;
+        let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr() as *const u8, n) };
+        self.screen.upload(&gpu.ctx, bytes, w as usize * 4);
         true
     }
 
@@ -464,6 +475,10 @@ impl Unblend {
         for i in 0..4 {
             s[i].copy_from_slice(&self.scratch[i * 4..i * 4 + 4]);
         }
+        // Undo the shader's 0.25 error pre-scale (see `unblendOne`).
+        for row in s.iter_mut().take(RING) {
+            row[0] *= 4.0;
+        }
         Ok(decide(&s, ring, missing))
     }
 
@@ -495,12 +510,14 @@ impl Unblend {
                 .with_cb(&self.cb),
         );
         // Seed, three relaxations, and the fourth relaxation writing the
-        // 8-bit plane (the CPU loop seeds once and relaxes four times).
+        // 8-bit plane (the CPU loop seeds once and relaxes four times). The
+        // two non-chosen estimates double as the ping-pong fill scratch.
+        let (fa, fb) = TargetCapture::fill_scratch(k);
         cb.misc = [0.0; 4];
         gpu.set_cb(&self.cb, &cb);
         gpu.draw(
             &Draw::new(&self.fill, w, h)
-                .rt(t.fill[0].rtv())
+                .rt(t.est[fa].rtv())
                 .srv(1, t.est[k].srv())
                 .srv(2, t.avg.srv())
                 .with_cb(&self.cb),
@@ -508,11 +525,11 @@ impl Unblend {
         cb.misc[2] = 1.0;
         gpu.set_cb(&self.cb, &cb);
         for i in 0..3 {
-            let (a, b) = (&t.fill[i % 2], &t.fill[(i + 1) % 2]);
+            let (src, dst) = if i % 2 == 0 { (fa, fb) } else { (fb, fa) };
             gpu.draw(
                 &Draw::new(&self.fill, w, h)
-                    .rt(b.rtv())
-                    .srv(1, a.srv())
+                    .rt(t.est[dst].rtv())
+                    .srv(1, t.est[src].srv())
                     .with_cb(&self.cb),
             );
         }
@@ -522,7 +539,7 @@ impl Unblend {
         gpu.draw(
             &Draw::new(&self.fill, w, h)
                 .rt(t.plane_rt.rtv())
-                .srv(1, t.fill[1].srv())
+                .srv(1, t.est[fb].srv())
                 .with_cb(&self.cb),
         );
         t.gen = t.gen.wrapping_add(1);

@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate version tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
+            Write-Error "Release tags must look like vX.Y.Z (got '$tag')."
+            exit 1
+          }
+          $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+
+          $manifest = Get-Content -Raw -Encoding UTF8 Cargo.toml
+          if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            Write-Error "Could not read package.version from Cargo.toml."
+            exit 1
+          }
+          $cargoVersion = $Matches[1]
+          if ($cargoVersion -ne $version) {
+            Write-Error "Tag $tag does not match Cargo.toml version $cargoVersion. Bump Cargo.toml before tagging."
+            exit 1
+          }
+
+          "TAG=$tag" >> $env:GITHUB_ENV
+          "VERSION=$version" >> $env:GITHUB_ENV
+          Write-Host "Releasing Glass Home $version from $tag"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: glass-home-release
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Build release executable
+        shell: pwsh
+        env:
+          # Single-file portable exe: link the MSVC C runtime statically.
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --locked
+
+      - name: Embed application icon and stage portable files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item README.md, LICENSE dist -Force
+          python tools/embed_icon.py target/release/GlassHome.exe assets/taskbar.ico dist/GlassHome.exe
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $zip = "dist/glass-home-$env:VERSION.zip"
+          Compress-Archive -Path dist/GlassHome.exe, dist/README.md, dist/LICENSE -DestinationPath $zip -Force
+
+          $lines = @()
+          $exeHash = (Get-FileHash dist/GlassHome.exe -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $lines += "$exeHash  GlassHome.exe"
+          $lines += "$zipHash  glass-home-$env:VERSION.zip"
+          Set-Content -Path dist/SHA256SUMS.txt -Value $lines -Encoding ascii
+
+          Get-ChildItem dist | Select-Object Name, Length
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: glass-home-${{ env.VERSION }}-windows-x64
+          path: |
+            dist/GlassHome.exe
+            dist/glass-home-${{ env.VERSION }}.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$env:TAG" `
+            "dist/GlassHome.exe" `
+            "dist/glass-home-$($env:VERSION).zip" `
+            "dist/SHA256SUMS.txt" `
+            --title "Glass Home $($env:VERSION)" `
+            --generate-notes `
+            --verify-tag

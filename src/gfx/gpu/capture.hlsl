@@ -66,7 +66,11 @@ void unblendOne(int2 sp, float4 screen, float4 rect, Texture2D<float4> tSelf,
     float4 c = tSelf.Load(int3(lp, 0));
     float a = c.a;
     float opaque = a >= (250.0 / 255.0) ? 1.0 : 0.0;
-    m.x = opaque * (abs(c.r - screen.r) + abs(c.g - screen.g) + abs(c.b - screen.b)) * 255.0;
+    // Stored in an RGBA16F target: quarter-scale keeps the per-pixel error
+    // sum (<= 765) well inside half-float range before PSReduce folds a
+    // 16x16 block (<= 256 * 191.25 = 48960 < 65504). The CPU side rescales
+    // the reduced opaque-error stat by 4 in `Unblend::probe`.
+    m.x = opaque * (abs(c.r - screen.r) + abs(c.g - screen.g) + abs(c.b - screen.b)) * 255.0 * 0.25;
     m.y = opaque;
     float checked = a >= (5.0 / 255.0) ? 1.0 : 0.0;
     m.z = checked;

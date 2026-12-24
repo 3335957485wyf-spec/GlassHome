@@ -8,6 +8,7 @@
   <img alt="D3D11" src="https://img.shields.io/badge/Render-D3D11%20%7C%20DirectComposition-16A085">
   <img alt="GPU Live Glass" src="https://img.shields.io/badge/Glass-GPU%20Live%20Pipeline-7ED957">
   <img alt="License MIT" src="https://img.shields.io/badge/License-MIT-2EA44F">
+  <a href="https://github.com/3335957485wyf-spec/GlassHome/actions/workflows/release.yml"><img alt="Release workflow" src="https://github.com/3335957485wyf-spec/GlassHome/actions/workflows/release.yml/badge.svg"></a>
   <a href="https://3335957485wyf-spec.github.io/GlassHome/"><img alt="Official Website" src="https://img.shields.io/badge/Website-3335957485wyf--spec.github.io%2FGlassHome-7ED957?logo=googlechrome&logoColor=white"></a>
 </p>
 
@@ -114,6 +115,7 @@
 - **后台抓屏线程 `grabber.rs`**：按目标矩形（卡片、Dock、状态栏、每个桌面组件一个槽位）循环 GDI 抓屏，只上传变化矩形；桌面组件共享相邻区域抓取以降低带宽。
 - **自反混合 `capture.rs` + `capture.hlsl`**：抓屏会包含本应用自己的半透明窗口。管线保存最近呈现帧的环形缓冲（ring），在新抓取的屏幕上做 GPU 反混合还原窗口后的真实桌面，再做空洞修补；随后经过 GPU 模糊与 **`glass.hlsl`** 玻璃着色器（折射、圆角、边缘光、材质浓度、主题色 tint、Aurora），最后叠加 UI 纹理。
 - **不闪烁的关键工程**：沿用「呈现帧 ring + 位置标记」处理窗口移动；Dock 动画期间 `defer_publish` 只消费增量上传、推迟反混合发布，静止后再用与当前画面帧一致的抓屏发布，避免图标后方白色光环；状态栏抓屏矩形固定在顶部静止锚点，窗口滑动时 ring 仍跟踪真实位置，因此唤出过程不会出现白色 fallback 闪帧。
+- **低内存占用**：反混合的误差/变化掩码使用 RGBA16F（误差在着色器内 1/4 缩放、读取统计时还原），并复用两个未选中的候选估计作为补洞 ping-pong 缓冲，不再保留独立 fill 纹理；抓屏上传直接把 `0xAARRGGBB` 字缓冲按 BGRA 字节提交，GPU 合成窗口释放分层窗口的 GDI DIB 与 BGRA 缓冲。在 2560×1600 @150% 缩放、7 个桌面组件 + 3 个 Dock 固定应用的实测配置下，GPU 专用显存由 257 MB 降至 179 MB，工作集由 275 MB 降至 205 MB，提交内存由 473 MB 降至 329 MB。
 - **CPU 降级路径**：GPU 不可用或连续报错时自动回退到 `render/glass_fx.rs` + `glass/capture.rs` + 分层窗口（tiny-skia 软件渲染），保证功能可用。
 
 ### 2. 窗口、层级与系统集成
@@ -159,6 +161,16 @@ python tools\embed_icon.py target\release\GlassHome.exe assets\taskbar.ico dist\
 
 Compress-Archive -Path dist\GlassHome.exe, dist\README.md, dist\LICENSE `
   -DestinationPath dist\glass-home-1.0.1.zip -Force
+```
+
+### 自动发布 · GitHub Actions
+
+`.github/workflows/release.yml` 监听推送的 `vX.Y.Z` 标签（tag）：在 `windows-latest` 上校验标签与 `Cargo.toml` 的 `version` 一致后，自动执行 `cargo build --release --locked`、嵌入 `assets/taskbar.ico`、打包 `GlassHome.exe` + `glass-home-X.Y.Z.zip` 与 `SHA256SUMS.txt`，并创建附带全部产物的 GitHub Release（同时上传一份 Actions artifact）。
+
+```powershell
+# 先把 Cargo.toml 的 version 改成 X.Y.Z 并提交到 main
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
 ### 工程结构
