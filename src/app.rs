@@ -59,6 +59,7 @@ use crate::render::control_center::{
 };
 use crate::render::dock_preview;
 use crate::render::launcher::{self, EntryRef, LauncherView};
+use crate::render::live_glass::{LiveGlass, LiveGlassConfig};
 use crate::render::menu::{self, MenuIcon, MenuItem};
 use crate::render::start_menu::{self, StartApp, StartHit};
 use crate::render::status_bar::{self, TopBarData, TopBarHit};
@@ -823,6 +824,14 @@ struct ControlCenterState {
     last_sec: Option<Instant>,
     fade: f32,
     closing: bool,
+    /// Live backdrop worker (real-time blurred desktop + cached glass tiles).
+    live: Option<LiveGlass>,
+    glass_base: Option<Pixmap>,
+    ink_pol: f32,
+    /// Window has been shown at opacity 0 and fade-in may start.
+    shown: bool,
+    live_key: u64,
+    live_started: Instant,
 }
 
 /// Floating glass panel listing the hidden (overflow) tray applications.
@@ -831,6 +840,11 @@ struct TrayPanelState {
     entries: Vec<TrayAppEntry>,
     layout: tray_panel::TrayLayout,
     hover: Option<usize>,
+    live: Option<LiveGlass>,
+    glass_base: Option<Pixmap>,
+    ink_pol: f32,
+    shown: bool,
+    hidden_widgets: Vec<HWND>,
     fade: f32,
     closing: bool,
 }
@@ -842,6 +856,14 @@ struct NetStartInfo {
     battery_charging: bool,
 }
 
+struct StartScrollDrag {
+    start_y: f32,
+    start_scroll: f32,
+    last_y: f32,
+    last_t: Instant,
+    active: bool,
+}
+
 /// Atrium-style custom Start menu: a glass panel + bottom capsule window,
 /// with a native EDIT overlay for IME-friendly search.
 struct StartMenuState {
@@ -850,15 +872,25 @@ struct StartMenuState {
     edit_font: HFONT,
     edit_brush: HBRUSH,
     win: Win,
-    pos: (i32, i32),
-    size: (u32, u32),
     apps: Vec<StartApp>,
     icons: HashMap<String, Option<IconImage>>,
     view: start_menu::StartView,
     layout: start_menu::StartLayout,
+    /// Live backdrop worker (real-time blurred desktop + cached glass layer).
+    live: Option<LiveGlass>,
+    glass_base: Option<Pixmap>,
+    ink_pol: f32,
+    /// First glass frame arrived and the window has been shown/focused.
+    shown: bool,
     closing: bool,
     fade: f32,
     dirty: bool,
+    scroll_vel: f32,
+    scroll_target: f32,
+    drag: Option<StartScrollDrag>,
+    /// Widget/card windows we hid because they intersect the panel (GDI
+    /// screen capture cannot see GPU composition surfaces); restored on close.
+    hidden_widgets: Vec<HWND>,
 }
 
 
@@ -1260,16 +1292,10 @@ pub struct App {
     /// Backdrop captured behind the top status bar for the shared glass shader.
     status_plane: Option<Plane>,
     status_blur: BlurCache,
-    cc_plane: Option<Plane>,
-    cc_blur: BlurCache,
-    /// Deferred clean-backdrop capture: after hiding the desktop widgets the
-    /// Control Center waits a frame before grabbing the desktop, rendering and
-    /// showing itself. This keeps widget ghosts out of the glass background.
+    /// Deferred clean-backdrop start: after hiding the desktop widgets the
+    /// Control Center waits a frame before starting its live glass worker so
+    /// the first grab cannot contain widget ghosts.
     cc_capture_at: Option<Instant>,
-    /// Cached glass layer of the Control Center (backdrop + all glass tiles).
-    /// Hover / slider repaints copy it and only redraw the content overlay.
-    cc_glass: Option<Pixmap>,
-    cc_glass_key: u64,
     /// Last time fading popup windows were re-presented (paced to ~60 fps).
     popup_fade_present_at: Instant,
     status_plane_at: Instant,
@@ -1311,17 +1337,15 @@ pub struct App {
     /// Dedicated popup panel opened from a top-bar block.
     top_panel: Option<TopPanelState>,
     top_panel_btn_down: bool,
+    /// Calendar month being browsed (None = today) and selected day.
+    cal_view: Option<(i32, u32)>,
+    cal_selected: Option<u32>,
     /// Global Control Center popup opened from the status bar's control button.
     control_center: Option<ControlCenterState>,
     control_center_btn_down: bool,
     /// Custom hidden-tray panel opened from the status bar's tray button.
     tray_panel: Option<TrayPanelState>,
     tray_panel_btn_down: bool,
-    tray_plane: Option<Plane>,
-    tray_blur: BlurCache,
-    /// When to grab the tray panel's backdrop (a tick after opening, once any
-    /// previous popup has left the screen, so it never ghosts into the glass).
-    tray_capture_at: Option<Instant>,
     /// (display name, executable path) of the tray tile whose context menu is open.
     tray_menu_target: Option<(String, String)>,
     /// Hidden Shell_TrayWnd host receiving app notification icons directly.
@@ -1329,9 +1353,6 @@ pub struct App {
     tray_host_gen: u64,
     /// Atrium-style custom Start menu opened from the top bar / Windows key.
     start_menu: Option<StartMenuState>,
-    start_plane: Option<Plane>,
-    start_blur: BlurCache,
-    start_capture_at: Option<Instant>,
     start_icons_rx: Option<std::sync::mpsc::Receiver<(String, Option<IconImage>)>>,
     start_btn_down: bool,
     /// View index of the app-library tile whose context menu is open.
@@ -1617,11 +1638,7 @@ impl App {
             dock_fs_open: false,
             status_plane: None,
             status_blur: BlurCache::default(),
-            cc_plane: None,
-            cc_blur: BlurCache::default(),
             cc_capture_at: None,
-            cc_glass: None,
-            cc_glass_key: 0,
             popup_fade_present_at: Instant::now() - Duration::from_secs(1),
             status_plane_at: Instant::now() - Duration::from_secs(10),
             status_glass: None,
@@ -1644,20 +1661,16 @@ impl App {
             taskbar_poll_at: Instant::now(),
             top_panel: None,
             top_panel_btn_down: false,
+            cal_view: None,
+            cal_selected: None,
             control_center: None,
             control_center_btn_down: false,
             tray_panel: None,
             tray_panel_btn_down: false,
-            tray_plane: None,
-            tray_blur: BlurCache::default(),
-            tray_capture_at: None,
             tray_menu_target: None,
             tray_host: crate::sys::tray_host::TrayHost::start(),
             tray_host_gen: 0,
             start_menu: None,
-            start_plane: None,
-            start_blur: BlurCache::default(),
-            start_capture_at: None,
             start_icons_rx: None,
             start_btn_down: false,
             launcher_menu_idx: None,
@@ -5138,26 +5151,39 @@ impl App {
                 self.cc_capture_at = None;
             }
         }
-        if self
-            .tray_capture_at
-            .is_some_and(|at| Instant::now() >= at)
-        {
-            if self
-                .tray_panel
-                .as_ref()
-                .is_some_and(|t| !t.closing)
-            {
-                self.finish_tray_capture();
-            } else {
-                self.tray_capture_at = None;
+        // Live backdrop frames for the tray panel.
+        let mut tray_frame = None;
+        if let Some(t) = &mut self.tray_panel {
+            if let Some(live) = &mut t.live {
+                while let Some(f) = live.try_recv() {
+                    tray_frame = Some(f);
+                }
             }
         }
-        if self.start_capture_at.is_some_and(|at| Instant::now() >= at) {
-            if self.start_menu.as_ref().is_some_and(|s| !s.closing) {
-                self.finish_start_capture();
-            } else {
-                self.start_capture_at = None;
+        let had_tray_frame = tray_frame.is_some();
+        if let Some(f) = tray_frame {
+            if let Some(t) = &mut self.tray_panel {
+                t.glass_base = Some(f.pix);
+                t.ink_pol = f.ink;
             }
+        }
+        let mut need_tray_show = false;
+        if let Some(t) = &self.tray_panel {
+            if !t.shown && !t.closing && (t.glass_base.is_some() || t.live.is_none()) {
+                need_tray_show = true;
+            }
+        }
+        if need_tray_show {
+            if let Some(t) = &mut self.tray_panel {
+                t.shown = true;
+                t.win.set_opacity(0.0);
+            }
+            self.render_tray_panel_now();
+            if let Some(t) = &self.tray_panel {
+                win::show_no_activate(t.win.hwnd);
+            }
+        } else if had_tray_frame && self.tray_panel.as_ref().is_some_and(|t| t.shown) {
+            self.render_tray_panel_now();
         }
         if let Some(rx) = &self.start_icons_rx {
             while let Ok((target, icon)) = rx.try_recv() {
@@ -5167,18 +5193,97 @@ impl App {
                 }
             }
         }
+        // Live backdrop: pick up the newest glass frame from the worker.
+        let mut latest_frame = None;
+        if let Some(st) = &mut self.start_menu {
+            if let Some(live) = &mut st.live {
+                while let Some(f) = live.try_recv() {
+                    latest_frame = Some(f);
+                }
+            }
+        }
+        if let Some(f) = latest_frame {
+            if let Some(st) = &mut self.start_menu {
+                st.glass_base = Some(f.pix);
+                st.ink_pol = f.ink;
+                st.dirty = true;
+            }
+        }
+        let mut need_show = false;
         let mut start_render = false;
         let mut start_destroy = false;
-        if let Some(st) = self.start_menu.as_mut() {
+        if let Some(st) = &mut self.start_menu {
             if st.closing {
-                st.fade = (st.fade - dt * 9.0).max(0.0);
+                st.fade = (st.fade - dt * 10.0).max(0.0);
                 st.win.set_opacity(st.fade);
                 if st.fade <= 0.0 {
                     start_destroy = true;
                 }
-            } else if st.dirty && self.start_capture_at.is_none() {
-                start_render = true;
+            } else {
+                if !st.shown && (st.glass_base.is_some() || st.live.is_none()) {
+                    need_show = true;
+                }
+                if st.shown {
+                    if st.fade < 1.0 {
+                        st.fade = (st.fade + dt * 9.0).min(1.0);
+                        st.win.set_opacity(st.fade);
+                        st.dirty = true;
+                    }
+                    // Stepless scrolling with inertia and rubber-band bounce:
+                    // the target is clamped, overscroll is pulled back by a
+                    // stiff spring, and dragging follows the pointer directly.
+                    let dragging = st.drag.as_ref().is_some_and(|d| d.active);
+                    if !dragging {
+                        let max = st.layout.scroll_max;
+                        let tgt = st.scroll_target.clamp(0.0, max);
+                        let mut sc = st.view.scroll;
+                        let mut vel = st.scroll_vel;
+                        let settled = (sc - tgt).abs() < 0.12
+                            && vel.abs() < 1.0
+                            && sc >= -0.05
+                            && sc <= max + 0.05;
+                        if !settled {
+                            let steps = ((dt / 0.004).ceil() as usize).clamp(1, 8);
+                            let h = dt / steps as f32;
+                            for _ in 0..steps {
+                                let mut acc = 185.0 * (tgt - sc) - 27.0 * vel;
+                                if sc < 0.0 {
+                                    acc += 1150.0 * (0.0 - sc) - 52.0 * vel;
+                                } else if sc > max {
+                                    acc += 1150.0 * (max - sc) - 52.0 * vel;
+                                }
+                                vel += acc * h;
+                                sc += vel * h;
+                            }
+                            if (sc - tgt).abs() < 0.12
+                                && vel.abs() < 1.0
+                                && sc >= -0.05
+                                && sc <= max + 0.05
+                            {
+                                sc = tgt;
+                                vel = 0.0;
+                            }
+                            st.view.scroll = sc;
+                            st.scroll_vel = vel;
+                            st.scroll_target = tgt;
+                            st.layout = start_menu::layout(&st.view);
+                            st.dirty = true;
+                        } else if (sc - tgt).abs() > 0.001 || vel.abs() > 0.001 {
+                            st.view.scroll = tgt;
+                            st.scroll_vel = 0.0;
+                            st.scroll_target = tgt;
+                            st.layout = start_menu::layout(&st.view);
+                            st.dirty = true;
+                        }
+                    }
+                    if st.dirty {
+                        start_render = true;
+                    }
+                }
             }
+        }
+        if need_show {
+            self.show_start_menu();
         }
         if start_render {
             self.render_start_now();
@@ -17689,8 +17794,10 @@ impl App {
         }
         st.view.filtered = filtered;
         st.view.list_order = list_order;
-        st.view.page = 0;
         st.view.scroll = 0.0;
+        st.scroll_vel = 0.0;
+        st.scroll_target = 0.0;
+        st.drag = None;
         st.layout = start_menu::layout(&st.view);
         st.dirty = true;
     }
@@ -17863,7 +17970,6 @@ impl App {
             list_order,
             query: String::new(),
             all_apps: false,
-            page: 0,
             scroll: 0.0,
             english: en,
             hover: StartHit::None,
@@ -17875,25 +17981,112 @@ impl App {
             battery_charging: data.battery_charging,
         };
         let layout = start_menu::layout(&view);
+        let mut hidden_widgets = self.hide_widgets_overlapping((x, y, w as i32, h as i32));
+        // GPU composited desktop widgets are invisible to GDI screen grabs;
+        // hide the ones under the panel (they are covered by it anyway) so the
+        // live backdrop matches the real desktop and no sharp widget edges
+        // bleed through the glass.
+        let theme = self.theme.theme.clone();
+        let scale = self.scale.max(0.1);
+        let material = (self.cfg.widget_material + 0.16).min(1.0);
+        let shapes = vec![
+            (
+                crate::render::glass_fx::Shape {
+                    x: 0.0,
+                    y: 0.0,
+                    w: w as f32,
+                    h: start_menu::PANEL_H * scale,
+                    r: start_menu::PANEL_RADIUS * scale,
+                },
+                false,
+            ),
+            (
+                crate::render::glass_fx::Shape {
+                    x: 0.0,
+                    y: start_menu::CAPSULE_Y * scale,
+                    w: w as f32,
+                    h: start_menu::CAPSULE_H * scale,
+                    r: start_menu::CAPSULE_RADIUS * scale,
+                },
+                true,
+            ),
+        ];
+        let live = LiveGlass::start(LiveGlassConfig {
+            pos: (x, y),
+            size: (w, h),
+            shapes,
+            scale,
+            theme: theme.clone(),
+            style: self.cfg.glass,
+            material,
+            refraction: self.cfg.refraction,
+            surface_alpha: GLASS_ALPHA,
+            frost_boost: 0.04,
+            time: self.time,
+            blur: self.cfg.widget_blur,
+            target: TARGET_CC_UI,
+        });
+        if live.is_none() {
+            hidden_widgets.clear();
+        }
         self.start_menu = Some(StartMenuState {
             hwnd,
             edit,
             edit_font,
             edit_brush,
             win,
-            pos: (x, y),
-            size: (w, h),
             apps,
             icons: HashMap::new(),
             view,
             layout,
+            live,
+            glass_base: None,
+            ink_pol: 0.0,
+            shown: false,
             closing: false,
-            fade: 1.0,
+            fade: 0.0,
             dirty: true,
+            scroll_vel: 0.0,
+            scroll_target: 0.0,
+            drag: None,
+            hidden_widgets,
         });
-        self.start_plane = None;
-        self.start_blur = BlurCache::default();
-        self.start_capture_at = Some(Instant::now() + Duration::from_millis(24));
+    }
+
+    /// Hides desktop widgets, pinned bubbles and the recycle card whose rects
+    /// intersect `rect`; returns the windows so they can be restored on close.
+    fn hide_widgets_overlapping(&mut self, rect: (i32, i32, i32, i32)) -> Vec<HWND> {
+        let (rx, ry, rw, rh) = rect;
+        let intersects = |px: i32, py: i32, pw: u32, ph: u32| {
+            px < rx + rw && px + pw as i32 > rx && py < ry + rh && py + ph as i32 > ry
+        };
+        let mut hidden = Vec::new();
+        let mut hide = |hwnd: HWND, px: i32, py: i32, pw: u32, ph: u32| {
+            if intersects(px, py, pw, ph) && unsafe { IsWindowVisible(hwnd).as_bool() } {
+                win::hide_window(hwnd);
+                hidden.push(hwnd);
+            }
+        };
+        for d in &self.desk {
+            if !d.hidden && d.shown {
+                hide(d.win.hwnd, d.win.pos.0, d.win.pos.1, d.win.size.0, d.win.size.1);
+            }
+        }
+        for d in &self.dock_pins {
+            if d.shown {
+                hide(d.win.hwnd, d.win.pos.0, d.win.pos.1, d.win.size.0, d.win.size.1);
+            }
+        }
+        hide(self.card.hwnd, self.card.pos.0, self.card.pos.1, self.card.size.0, self.card.size.1);
+        hidden
+    }
+
+    fn restore_hidden_widgets(&mut self, list: &[HWND]) {
+        for &hwnd in list {
+            if unsafe { IsWindow(hwnd).as_bool() } {
+                win::show_no_activate(hwnd);
+            }
+        }
     }
 
     /// (wifi_connected, volume, muted, battery_pct, battery_charging) snapshot
@@ -17916,13 +18109,14 @@ impl App {
     }
 
     fn destroy_start_menu(&mut self) {
-        self.start_capture_at = None;
         self.start_icons_rx = None;
-        self.start_plane = None;
         self.start_btn_down = false;
         let Some(mut st) = self.start_menu.take() else {
             return;
         };
+        // Stop the live backdrop worker before restoring covered widgets.
+        drop(st.live.take());
+        let hidden = std::mem::take(&mut st.hidden_widgets);
         unsafe {
             win::hide_window(st.edit);
             let _ = DestroyWindow(st.edit);
@@ -17940,33 +18134,21 @@ impl App {
                 let _ = DeleteObject(st.edit_brush);
             }
         }
+        self.restore_hidden_widgets(&hidden);
     }
 
-    fn finish_start_capture(&mut self) {
-        self.start_capture_at = None;
-        let Some((pos, size, hwnd, edit)) = self
-            .start_menu
-            .as_ref()
-            .map(|s| (s.pos, s.size, s.hwnd, s.edit))
-        else {
-            return;
+    /// Shows and focuses the Start menu once its first live glass frame is
+    /// ready (or immediately when the live worker is unavailable).
+    fn show_start_menu(&mut self) {
+        let (hwnd, edit) = match self.start_menu.as_mut() {
+            Some(st) if !st.shown && !st.closing => {
+                st.shown = true;
+                st.fade = 0.0;
+                st.win.set_opacity(0.0);
+                (st.hwnd, st.edit)
+            }
+            _ => return,
         };
-        let rect = self.plane_rect(pos.0, pos.1, size.0, size.1);
-        let mut px = Vec::new();
-        self.start_plane = None;
-        if self.sync_cap.as_mut().is_some_and(|cap| {
-            cap.grab(rect.0, rect.1, rect.2 as usize, rect.3 as usize, &mut px)
-        }) {
-            self.sync_gen = self.sync_gen.wrapping_add(1);
-            self.start_plane = Some(Plane {
-                w: rect.2 as usize,
-                h: rect.3 as usize,
-                x: rect.0,
-                y: rect.1,
-                px,
-                gen: self.sync_gen,
-            });
-        }
         self.render_start_now();
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -17984,8 +18166,6 @@ impl App {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
-            // Make the EDIT itself the active window so keyboard and IME input
-            // land in the search field straight away.
             let _ = SetForegroundWindow(edit);
             let _ = SetFocus(edit);
         }
@@ -17994,90 +18174,77 @@ impl App {
     fn render_start_now(&mut self) {
         let theme = self.theme.theme.clone();
         let scale = self.scale.max(0.1);
-        // A touch more tint than the bare desktop widgets so the Start menu's
-        // dense labels stay legible over colourful wallpapers; the glass style,
-        // blur radius and refraction are the same as the rest of the app.
-        let material = (self.cfg.widget_material + 0.24).min(1.0);
-        let refraction = self.cfg.refraction;
-        let glass_style = self.cfg.glass;
-        let sigma = blur_sigma(self.cfg.widget_blur, self.cfg.glass, scale);
-        let sharp = crate::glass::blur::boxes_for_gauss(sigma) == [0, 0, 0];
-        let plane_owned = self.start_plane.take();
-        let mut blur_cache = std::mem::take(&mut self.start_blur);
-        let (blurred_ref, bw, bh, bk) = match plane_owned.as_ref() {
-            Some(p) => {
-                let (b, (w, h), k) = blur_cache.get(p, sigma);
-                (Some(b), w, h, k)
-            }
-            None => (None, 0, 0, 1.0),
-        };
-        let mut content_theme = theme.clone();
-        if let Some(p) = plane_owned.as_ref() {
-            // Light crystal glass over a bright wallpaper is still a bright
-            // surface: keep dark ink in the light theme instead of letting the
-            // raw wallpaper luminance flip the Start menu to pale text.
-            let pol = plane_ink_polarity(p);
-            let ink = crate::widgets::Pal::for_ink(if theme.is_dark() { pol } else { pol.min(0.22) });
-            content_theme.pal.ink = ink.text;
-            content_theme.pal.ink2 = ink.sub;
-            content_theme.pal.ink3 = ink.faint;
-        }
         let Some(st) = self.start_menu.as_mut() else {
-            self.start_plane = plane_owned;
-            self.start_blur = blur_cache;
             return;
         };
-        let pw = st.win.size.0 as f32;
-        st.win.pix.data_mut().fill(0);
-        let glass = |shape: crate::render::glass_fx::Shape, composite: bool| {
-            crate::render::glass_fx::GlassSpec {
-                win_x: st.win.pos.0,
-                win_y: st.win.pos.1,
-                shape,
-                plane: plane_owned.as_ref(),
-                blurred: blurred_ref,
-                blur_w: bw,
-                blur_h: bh,
-                blur_k: bk,
-                scale,
-                dark: theme.dark_mix,
-                pal: &content_theme.pal,
-                accent_from: theme.accent.from,
-                accent_to: theme.accent.to,
-                style: glass_style,
-                material,
-                refraction,
-                time: self.time,
-                // Opaque glass for the Start menu: the GDI backdrop grab does
-                // not include GPU DirectComposition desktop widgets, so any
-                // sub-1.0 surface alpha would let those widgets bleed through
-                // sharply. With alpha 1.0 the panel shows only the (blurred)
-                // glass result and covers whatever is underneath cleanly.
-                surface_alpha: 1.0,
-                frost_boost: 0.04,
-                glow: theme.accent.solid.with_a(0.0),
-                shadow: 0.0,
-                hover: 0.0,
-                composite,
-                sharp_backdrop: sharp || blurred_ref.is_none(),
+        if !st.shown && st.glass_base.is_none() {
+            return;
+        }
+        // Glass layer: reuse the worker's cached, live-updated glass pixmap.
+        // Only the (cheap) text/icon content is repainted on hover/scroll.
+        if let Some(base) = st.glass_base.as_ref() {
+            if base.width() == st.win.pix.width() && base.height() == st.win.pix.height() {
+                st.win.pix.data_mut().copy_from_slice(base.data());
             }
-        };
-        let panel = crate::render::glass_fx::Shape {
-            x: 0.0,
-            y: 0.0,
-            w: pw,
-            h: start_menu::PANEL_H * scale,
-            r: start_menu::PANEL_RADIUS * scale,
-        };
-        crate::render::glass_fx::paint_glass(&mut st.win.pix, &glass(panel, false));
-        let capsule = crate::render::glass_fx::Shape {
-            x: 0.0,
-            y: start_menu::CAPSULE_Y * scale,
-            w: pw,
-            h: start_menu::CAPSULE_H * scale,
-            r: start_menu::CAPSULE_RADIUS * scale,
-        };
-        crate::render::glass_fx::paint_glass(&mut st.win.pix, &glass(capsule, true));
+        } else {
+            // Fallback (live worker unavailable): paint plain glass once.
+            st.win.pix.data_mut().fill(0);
+            let pw = st.win.size.0 as f32;
+            let material = (self.cfg.widget_material + 0.16).min(1.0);
+            let make = |shape: crate::render::glass_fx::Shape, composite: bool| {
+                crate::render::glass_fx::GlassSpec {
+                    win_x: st.win.pos.0,
+                    win_y: st.win.pos.1,
+                    shape,
+                    plane: None,
+                    blurred: None,
+                    blur_w: 0,
+                    blur_h: 0,
+                    blur_k: 1.0,
+                    scale,
+                    dark: theme.dark_mix,
+                    pal: &theme.pal,
+                    accent_from: theme.accent.from,
+                    accent_to: theme.accent.to,
+                    style: self.cfg.glass,
+                    material,
+                    refraction: self.cfg.refraction,
+                    time: self.time,
+                    surface_alpha: 1.0,
+                    frost_boost: 0.04,
+                    glow: theme.accent.solid.with_a(0.0),
+                    shadow: 0.0,
+                    hover: 0.0,
+                    composite,
+                    sharp_backdrop: true,
+                }
+            };
+            let panel = crate::render::glass_fx::Shape {
+                x: 0.0,
+                y: 0.0,
+                w: pw,
+                h: start_menu::PANEL_H * scale,
+                r: start_menu::PANEL_RADIUS * scale,
+            };
+            crate::render::glass_fx::paint_glass(&mut st.win.pix, &make(panel, false));
+            let capsule = crate::render::glass_fx::Shape {
+                x: 0.0,
+                y: start_menu::CAPSULE_Y * scale,
+                w: pw,
+                h: start_menu::CAPSULE_H * scale,
+                r: start_menu::CAPSULE_RADIUS * scale,
+            };
+            crate::render::glass_fx::paint_glass(&mut st.win.pix, &make(capsule, true));
+        }
+        let mut content_theme = theme.clone();
+        // Light crystal glass over a bright wallpaper is still a bright
+        // surface: keep dark ink in the light theme instead of letting the
+        // raw wallpaper luminance flip the Start menu to pale text.
+        let pol = st.ink_pol;
+        let ink = crate::widgets::Pal::for_ink(if theme.is_dark() { pol } else { pol.min(0.22) });
+        content_theme.pal.ink = ink.text;
+        content_theme.pal.ink2 = ink.sub;
+        content_theme.pal.ink3 = ink.faint;
         st.layout = start_menu::layout(&st.view);
         start_menu::paint_content(
             &mut st.win.pix,
@@ -18088,10 +18255,11 @@ impl App {
             &mut self.text,
             scale,
         );
-        let _ = st.win.present();
+        let snap = st.win.present();
+        if let (Some(snap), Some(live)) = (snap, st.live.as_ref()) {
+            live.set_snapshot(snap);
+        }
         st.dirty = false;
-        self.start_plane = plane_owned;
-        self.start_blur = blur_cache;
     }
 
     fn on_start_mouse(&mut self, msg: u32, lp: LPARAM, wp: WPARAM) {
@@ -18104,6 +18272,41 @@ impl App {
                 let x = (lp.0 & 0xFFFF) as i16 as i32;
                 let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
                 let (lx, ly) = (x as f32 / s, y as f32 / s);
+                // Drag-to-scroll (finger-style): once the pointer moves past a
+                // small threshold it pans the app flow with rubber-band
+                // resistance beyond either end and releases with inertia.
+                if self.start_btn_down {
+                    let now = Instant::now();
+                    if let Some(st) = self.start_menu.as_mut() {
+                        if let Some(d) = st.drag.as_mut() {
+                            if !d.active && (ly - d.start_y).abs() > 6.0 {
+                                d.active = true;
+                            }
+                            if d.active {
+                                let max = st.layout.scroll_max;
+                                let raw = d.start_scroll - (ly - d.start_y);
+                                let resisted = if raw < 0.0 {
+                                    raw * 0.35
+                                } else if raw > max {
+                                    max + (raw - max) * 0.35
+                                } else {
+                                    raw
+                                };
+                                let dt = now.duration_since(d.last_t).as_secs_f32().max(0.001);
+                                let v = (-(ly - d.last_y) / dt).clamp(-3200.0, 3200.0);
+                                d.last_y = ly;
+                                d.last_t = now;
+                                st.view.scroll = resisted;
+                                st.scroll_vel = v;
+                                st.scroll_target = resisted.clamp(0.0, max);
+                                st.view.hover = StartHit::None;
+                                st.layout = start_menu::layout(&st.view);
+                                st.dirty = true;
+                                return;
+                            }
+                        }
+                    }
+                }
                 let hit = match self.start_menu.as_ref() {
                     Some(st) => start_menu::hit_test(&st.view, &st.layout, lx, ly),
                     None => StartHit::None,
@@ -18122,12 +18325,38 @@ impl App {
             }
             WM_LBUTTONDOWN => {
                 self.start_btn_down = true;
+                let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+                let ly = y as f32 / s;
+                if let Some(st) = self.start_menu.as_mut() {
+                    let now = Instant::now();
+                    st.drag = Some(StartScrollDrag {
+                        start_y: ly,
+                        start_scroll: st.view.scroll,
+                        last_y: ly,
+                        last_t: now,
+                        active: false,
+                    });
+                }
             }
             WM_LBUTTONUP => {
                 if !self.start_btn_down {
                     return;
                 }
                 self.start_btn_down = false;
+                let was_drag = self
+                    .start_menu
+                    .as_ref()
+                    .and_then(|st| st.drag.as_ref())
+                    .is_some_and(|d| d.active);
+                if let Some(st) = self.start_menu.as_mut() {
+                    if was_drag {
+                        st.scroll_target = st.view.scroll.clamp(0.0, st.layout.scroll_max);
+                    }
+                    st.drag = None;
+                }
+                if was_drag {
+                    return;
+                }
                 let x = (lp.0 & 0xFFFF) as i16 as i32;
                 let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
                 let (lx, ly) = (x as f32 / s, y as f32 / s);
@@ -18157,24 +18386,18 @@ impl App {
         let Some(st) = self.start_menu.as_mut() else {
             return;
         };
-        if st.view.all_apps {
-            let before = st.view.scroll;
-            st.view.scroll = (st.view.scroll - notches as f32 * 64.0).clamp(0.0, st.layout.scroll_max);
-            if (st.view.scroll - before).abs() > 0.01 {
-                st.view.hover = StartHit::None;
-                st.dirty = true;
-            }
-        } else if st.layout.pages > 1 {
-            let pages = st.layout.pages as i32;
-            let cur = st.view.page as i32;
-            let next = (cur - notches).rem_euclid(pages) as usize;
-            if next != st.view.page {
-                st.view.page = next;
-                st.view.hover = StartHit::None;
-                st.layout = start_menu::layout(&st.view);
-                st.dirty = true;
-            }
+        let max = st.layout.scroll_max;
+        let dpx = -notches as f32 * 74.0;
+        st.scroll_target = (st.scroll_target + dpx).clamp(0.0, max);
+        st.scroll_vel = (st.scroll_vel + dpx * 4.2).clamp(-2800.0, 2800.0);
+        // Pushing further past either end kicks the flow a little way out so
+        // the spring visibly rebounds it (rubber-band feedback on the wheel).
+        if (st.scroll_target <= 0.0 && dpx < 0.0) || (st.scroll_target >= max && dpx > 0.0) {
+            st.view.scroll = (st.view.scroll + dpx * 0.22).clamp(-64.0, max + 64.0);
         }
+        st.drag = None;
+        st.view.hover = StartHit::None;
+        st.dirty = true;
     }
 
     fn start_activate(&mut self, hit: StartHit) {
@@ -18192,18 +18415,12 @@ impl App {
                 if let Some(st) = self.start_menu.as_mut() {
                     st.view.all_apps = !st.view.all_apps;
                     st.view.scroll = 0.0;
-                    st.view.page = 0;
+                    st.scroll_vel = 0.0;
+                    st.scroll_target = 0.0;
+                    st.drag = None;
                     st.view.hover = StartHit::None;
                 }
                 self.start_refilter();
-            }
-            StartHit::PageDot(i) => {
-                if let Some(st) = self.start_menu.as_mut() {
-                    st.view.page = i.min(st.layout.pages.saturating_sub(1));
-                    st.view.hover = StartHit::None;
-                    st.layout = start_menu::layout(&st.view);
-                    st.dirty = true;
-                }
             }
             StartHit::Tile(idx) | StartHit::ListApp(idx) => {
                 self.start_launch(idx);
@@ -18404,47 +18621,17 @@ impl App {
 
     fn destroy_tray_panel(&mut self) {
         self.tray_panel_btn_down = false;
-        if let Some(t) = self.tray_panel.take() {
+        if let Some(mut t) = self.tray_panel.take() {
+            drop(t.live.take());
+            let hidden = std::mem::take(&mut t.hidden_widgets);
             let hwnd = t.win.hwnd;
+            win::hide_window(hwnd);
+            t.win.set_opacity(0.0);
+            drop(t);
             unsafe {
-                win::hide_window(hwnd);
-                drop(t);
                 let _ = DestroyWindow(hwnd);
             }
-        }
-        self.tray_plane = None;
-        self.tray_capture_at = None;
-    }
-
-    /// Captures the backdrop and shows the (already built) tray panel window.
-    fn finish_tray_capture(&mut self) {
-        self.tray_capture_at = None;
-        let Some((pos, size)) = self
-            .tray_panel
-            .as_ref()
-            .map(|t| (t.win.pos, t.win.size))
-        else {
-            return;
-        };
-        let rect = self.plane_rect(pos.0, pos.1, size.0, size.1);
-        let mut px = Vec::new();
-        self.tray_plane = None;
-        if self.sync_cap.as_mut().is_some_and(|cap| {
-            cap.grab(rect.0, rect.1, rect.2 as usize, rect.3 as usize, &mut px)
-        }) {
-            self.sync_gen = self.sync_gen.wrapping_add(1);
-            self.tray_plane = Some(Plane {
-                w: rect.2 as usize,
-                h: rect.3 as usize,
-                x: rect.0,
-                y: rect.1,
-                px,
-                gen: self.sync_gen,
-            });
-        }
-        self.render_tray_panel_now();
-        if let Some(t) = self.tray_panel.as_ref() {
-            win::show_no_activate(t.win.hwnd);
+            self.restore_hidden_widgets(&hidden);
         }
     }
 
@@ -18485,11 +18672,10 @@ impl App {
         let x = (right - pw as i32).clamp(wa.left + 6, (wa.right - 6 - pw as i32).max(wa.left + 6));
         let y = (sby + sbh + (3.0 * s).round() as i32)
             .min((wa.bottom - ph as i32 - 6).max(wa.top + 4));
-        // The backdrop is captured on the next tick (before the window is
-        // shown) so a popup that was just dismissed is already gone from the
-        // composited screen and cannot ghost into the panel's glass.
-        self.tray_plane = None;
-        self.tray_capture_at = Some(Instant::now() + Duration::from_millis(18));
+        let win_y = y.max(wa.top + 4);
+        // Hide GPU-composited widgets under the panel so the GDI backdrop
+        // grab sees the same desktop that DWM composites behind the glass.
+        let hidden_widgets = self.hide_widgets_overlapping((x, win_y, pw as i32, ph as i32));
         let title = crate::sys::to_wide("Glass Home Tray Panel");
         let ptr: *mut App = self;
         let Some(hwnd) = win::create_layered_window(
@@ -18500,97 +18686,123 @@ impl App {
             ph as i32,
             ptr.cast(),
         ) else {
+            self.restore_hidden_widgets(&hidden_widgets);
             return;
         };
         let Some(mut win) = Win::attach(hwnd, pw, ph) else {
             unsafe {
                 let _ = DestroyWindow(hwnd);
-            };
+            }
+            self.restore_hidden_widgets(&hidden_widgets);
             return;
         };
-        win.pos = (x, y.max(wa.top + 4));
-        win::resize_window(hwnd, x, win.pos.1, pw as i32, ph as i32, Some(Z_TOPMOST));
+        win.pos = (x, win_y);
+        win::resize_window(hwnd, x, win_y, pw as i32, ph as i32, Some(Z_TOPMOST));
+        let live = LiveGlass::start(LiveGlassConfig {
+            pos: (x, win_y),
+            size: (pw, ph),
+            shapes: vec![(
+                crate::render::glass_fx::Shape {
+                    x: 0.0,
+                    y: 0.0,
+                    w: pw as f32,
+                    h: ph as f32,
+                    r: tray_panel::RADIUS * s,
+                },
+                false,
+            )],
+            scale: s,
+            theme: self.theme.theme.clone(),
+            style: self.cfg.glass,
+            material: self.cfg.widget_material,
+            refraction: self.cfg.refraction,
+            surface_alpha: GLASS_ALPHA,
+            frost_boost: 0.04,
+            time: self.time,
+            blur: self.cfg.widget_blur,
+            target: TARGET_CC_UI,
+        });
+        let hidden_widgets = if live.is_some() {
+            hidden_widgets
+        } else {
+            self.restore_hidden_widgets(&hidden_widgets);
+            Vec::new()
+        };
         self.tray_panel = Some(TrayPanelState {
             win,
             entries,
             layout,
             hover: None,
+            live,
+            glass_base: None,
+            ink_pol: 0.0,
+            shown: false,
+            hidden_widgets,
             fade: 0.0,
             closing: false,
         });
-        self.render_tray_panel_now();
-        if let Some(t) = self.tray_panel.as_mut() {
-            t.win.set_opacity(0.0);
-        }
     }
 
     fn render_tray_panel_now(&mut self) {
         let theme = self.theme.theme.clone();
         let scale = self.scale;
-        if self.tray_panel.is_none() {
-            return;
-        }
-        let material = self.cfg.widget_material;
-        let refraction = self.cfg.refraction;
-        let glass_style = self.cfg.glass;
-        let sigma = blur_sigma(self.cfg.widget_blur, self.cfg.glass, scale);
-        let sharp = crate::glass::blur::boxes_for_gauss(sigma) == [0, 0, 0];
-        let plane_owned = self.tray_plane.take();
-        let mut blur_cache = std::mem::take(&mut self.tray_blur);
-        let (blurred_ref, bw, bh, bk) = match plane_owned.as_ref() {
-            Some(p) => {
-                let (b, (w, h), k) = blur_cache.get(p, sigma);
-                (Some(b), w, h, k)
-            }
-            None => (None, 0, 0, 1.0),
-        };
-        let mut content_theme = theme.clone();
-        if let Some(p) = plane_owned.as_ref() {
-            let ink = crate::widgets::Pal::for_ink(plane_ink_polarity(p));
-            content_theme.pal.ink = ink.text;
-            content_theme.pal.ink2 = ink.sub;
-            content_theme.pal.ink3 = ink.faint;
-        }
         let Some(t) = self.tray_panel.as_mut() else {
-            self.tray_plane = plane_owned;
-            self.tray_blur = blur_cache;
             return;
         };
-        let (pw, ph) = (t.win.size.0 as f32, t.win.size.1 as f32);
-        t.win.pix.data_mut().fill(0);
-        let spec = crate::render::glass_fx::GlassSpec {
-            win_x: t.win.pos.0,
-            win_y: t.win.pos.1,
-            shape: crate::render::glass_fx::Shape {
-                x: 0.0,
-                y: 0.0,
-                w: pw,
-                h: ph,
-                r: tray_panel::RADIUS * scale,
-            },
-            plane: plane_owned.as_ref(),
-            blurred: blurred_ref,
-            blur_w: bw,
-            blur_h: bh,
-            blur_k: bk,
-            scale,
-            dark: theme.dark_mix,
-            pal: &theme.pal,
-            accent_from: theme.accent.from,
-            accent_to: theme.accent.to,
-            style: glass_style,
-            material,
-            refraction,
-            time: self.time,
-            surface_alpha: GLASS_ALPHA,
-            frost_boost: 0.04,
-            glow: theme.accent.solid.with_a(0.0),
-            shadow: 0.0,
-            hover: 0.0,
-            composite: false,
-            sharp_backdrop: sharp || blurred_ref.is_none(),
-        };
-        crate::render::glass_fx::paint_glass(&mut t.win.pix, &spec);
+        if !t.shown && t.glass_base.is_none() {
+            return;
+        }
+        let mut content_theme = theme.clone();
+        let ink = crate::widgets::Pal::for_ink(if theme.is_dark() {
+            t.ink_pol
+        } else {
+            t.ink_pol.min(0.22)
+        });
+        content_theme.pal.ink = ink.text;
+        content_theme.pal.ink2 = ink.sub;
+        content_theme.pal.ink3 = ink.faint;
+        if let Some(base) = t.glass_base.as_ref() {
+            if base.width() == t.win.pix.width() && base.height() == t.win.pix.height() {
+                t.win.pix.data_mut().copy_from_slice(base.data());
+            }
+        } else {
+            // Fallback when the live worker is unavailable.
+            let (pw, ph) = (t.win.size.0 as f32, t.win.size.1 as f32);
+            t.win.pix.data_mut().fill(0);
+            let spec = crate::render::glass_fx::GlassSpec {
+                win_x: t.win.pos.0,
+                win_y: t.win.pos.1,
+                shape: crate::render::glass_fx::Shape {
+                    x: 0.0,
+                    y: 0.0,
+                    w: pw,
+                    h: ph,
+                    r: tray_panel::RADIUS * scale,
+                },
+                plane: None,
+                blurred: None,
+                blur_w: 0,
+                blur_h: 0,
+                blur_k: 1.0,
+                scale,
+                dark: theme.dark_mix,
+                pal: &theme.pal,
+                accent_from: theme.accent.from,
+                accent_to: theme.accent.to,
+                style: self.cfg.glass,
+                material: self.cfg.widget_material,
+                refraction: self.cfg.refraction,
+                time: self.time,
+                surface_alpha: 1.0,
+                frost_boost: 0.04,
+                glow: theme.accent.solid.with_a(0.0),
+                shadow: 0.0,
+                hover: 0.0,
+                composite: false,
+                sharp_backdrop: true,
+            };
+            crate::render::glass_fx::paint_glass(&mut t.win.pix, &spec);
+        }
         let english = !self.tr.zh;
         tray_panel::paint_tray_panel_content(
             &mut t.win.pix,
@@ -18601,9 +18813,10 @@ impl App {
             t.hover,
             english,
         );
-        let _ = t.win.present();
-        self.tray_plane = plane_owned;
-        self.tray_blur = blur_cache;
+        let snap = t.win.present();
+        if let (Some(snap), Some(live)) = (snap, t.live.as_ref()) {
+            live.set_snapshot(snap);
+        }
     }
 
     fn on_tray_panel_mouse(&mut self, msg: u32, lp: LPARAM) {
@@ -18950,6 +19163,9 @@ impl App {
             month: w.now.month.clamp(1, 12) as u32,
             day: w.now.day.clamp(1, 31) as u32,
             weekday: w.weekday.rem_euclid(7),
+            cal_view_year: self.cal_view.map(|(y, _)| y).unwrap_or(0),
+            cal_view_month: self.cal_view.map(|(_, m)| m).unwrap_or(0),
+            cal_selected: self.cal_selected.unwrap_or(0),
             weather_ok: w.weather.ok,
             weather_city: w.weather.city.clone(),
             weather_temp: w.weather.temp,
@@ -19016,6 +19232,10 @@ impl App {
         {
             self.close_top_panel();
             return;
+        }
+        if kind == PanelKind::Calendar {
+            self.cal_view = None;
+            self.cal_selected = None;
         }
         self.open_top_panel(kind);
     }
@@ -19192,11 +19412,83 @@ impl App {
                         self.desk_music_action(1);
                         self.refresh_top_panel();
                     }
+                    PanelHit::CalendarPrev
+                    | PanelHit::CalendarNext
+                    | PanelHit::CalendarToday
+                    | PanelHit::CalendarDay(_) => self.on_calendar_hit(hit),
                     _ => {}
                 }
             }
             _ => {}
         }
+    }
+
+    fn on_top_panel_wheel(&mut self, wp: WPARAM) {
+        if !self
+            .top_panel
+            .as_ref()
+            .is_some_and(|p| p.kind == PanelKind::Calendar && !p.closing)
+        {
+            return;
+        }
+        let delta = ((wp.0 >> 16) & 0xFFFF) as i16;
+        if delta > 0 {
+            self.on_calendar_hit(PanelHit::CalendarPrev);
+        } else if delta < 0 {
+            self.on_calendar_hit(PanelHit::CalendarNext);
+        }
+    }
+
+    /// Previous / next month, jump to today, or select a day in the calendar
+    /// panel; the panel refreshes (and resizes when the week count changes).
+    fn on_calendar_hit(&mut self, hit: PanelHit) {
+        let Some(p) = self.top_panel.as_ref() else {
+            return;
+        };
+        if p.kind != PanelKind::Calendar {
+            return;
+        }
+        let (vy, vm) = if p.data.cal_view_year > 0 && (1..=12).contains(&p.data.cal_view_month) {
+            (p.data.cal_view_year, p.data.cal_view_month)
+        } else if p.data.month >= 1 && p.data.month <= 12 {
+            (p.data.year, p.data.month)
+        } else {
+            return;
+        };
+        match hit {
+            PanelHit::CalendarToday => {
+                self.cal_view = None;
+                self.cal_selected = None;
+            }
+            PanelHit::CalendarPrev => {
+                let (y, m) = if vm <= 1 { (vy - 1, 12) } else { (vy, vm - 1) };
+                if !(1..=9999).contains(&y) {
+                    return;
+                }
+                self.cal_view = Some((y, m));
+                self.cal_selected = None;
+            }
+            PanelHit::CalendarNext => {
+                let (y, m) = if vm >= 12 { (vy + 1, 1) } else { (vy, vm + 1) };
+                if !(1..=9999).contains(&y) {
+                    return;
+                }
+                self.cal_view = Some((y, m));
+                self.cal_selected = None;
+            }
+            PanelHit::CalendarDay(d) => {
+                self.cal_selected = if self.cal_selected == Some(d) {
+                    None
+                } else {
+                    Some(d)
+                };
+            }
+            _ => return,
+        }
+        if let Some(p) = self.top_panel.as_mut() {
+            p.hover = PanelHit::None;
+        }
+        self.refresh_top_panel();
     }
 
     // -- top-bar global control center -------------------------------------
@@ -19312,12 +19604,54 @@ impl App {
         if dead {
             self.destroy_top_panel();
         }
-        // Control Center (fade starts only after the deferred clean capture
-        // has shown the window).
-        let cc_pending = self.cc_capture_at.is_some();
+        // Control Center: pick up live glass frames, reveal on the first one,
+        // then keep the backdrop in sync with the real desktop.
+        let mut cc_frame = None;
+        if let Some(c) = self.control_center.as_mut() {
+            if let Some(live) = &mut c.live {
+                while let Some(f) = live.try_recv() {
+                    cc_frame = Some(f);
+                }
+            }
+        }
+        let had_cc_frame = cc_frame.is_some();
+        if let Some(f) = cc_frame {
+            if let Some(c) = self.control_center.as_mut() {
+                c.glass_base = Some(f.pix);
+                c.ink_pol = f.ink;
+            }
+        }
+        let mut cc_show = false;
+        if let Some(c) = &self.control_center {
+            if !c.shown
+                && !c.closing
+                && (c.glass_base.is_some()
+                    || c.live.is_none()
+                    || c.live_started.elapsed() >= Duration::from_millis(400))
+            {
+                cc_show = true;
+            }
+        }
+        if cc_show {
+            if let Some(c) = self.control_center.as_mut() {
+                c.shown = true;
+                c.win.set_opacity(0.0);
+            }
+            self.render_control_center_now();
+            if let Some(hwnd) = self.control_center.as_ref().map(|c| c.win.hwnd) {
+                win::show_no_activate(hwnd);
+            }
+        } else if had_cc_frame
+            && self
+                .control_center
+                .as_ref()
+                .is_some_and(|c| c.shown && !c.closing)
+        {
+            self.render_control_center_now();
+        }
         let mut dead = false;
         if let Some(c) = self.control_center.as_mut() {
-            if !(cc_pending && !c.closing) {
+            if c.closing || c.shown {
                 let op = Self::advance_popup_fade(&mut c.fade, c.closing, dt);
                 if due || c.fade >= 1.0 || c.fade <= 0.0 {
                     c.win.set_opacity(op);
@@ -19329,12 +19663,11 @@ impl App {
         if dead {
             self.destroy_control_center();
         }
-        // Hidden-tray panel (fade waits until its deferred backdrop capture
-        // has shown it).
+        // Hidden-tray panel (fade starts once the first live glass frame has
+        // shown it).
         let mut dead = false;
-        let capture_pending = self.tray_capture_at.is_some();
         if let Some(t) = self.tray_panel.as_mut() {
-            if t.closing || !capture_pending {
+            if t.closing || t.shown {
                 let op = Self::advance_popup_fade(&mut t.fade, t.closing, dt);
                 if due || t.fade >= 1.0 || t.fade <= 0.0 {
                     t.win.set_opacity(op);
@@ -19391,8 +19724,6 @@ impl App {
 
     fn destroy_control_center(&mut self) {
         self.control_center_btn_down = false;
-        self.cc_glass = None;
-        self.cc_glass_key = 0;
         self.cc_capture_at = None;
         if let Some(c) = self.control_center.take() {
             let hwnd = c.win.hwnd;
@@ -19476,155 +19807,184 @@ impl App {
             last_sec: Some(Instant::now()),
             fade: 0.0,
             closing: false,
+            live: None,
+            glass_base: None,
+            ink_pol: 0.0,
+            shown: false,
+            live_key: 0,
+            live_started: Instant::now(),
         });
-        self.cc_plane = None;
-        self.cc_glass = None;
-        self.cc_glass_key = 0;
         // Hide the desktop widgets first, then wait one compositor frame so
-        // the backdrop grab is guaranteed clean (no widget ghost in the glass)
-        // before rendering and showing the panel.
+        // the first live grab is guaranteed clean (no widget ghost in glass).
         self.hide_cc_components();
         self.cc_capture_at = Some(Instant::now() + Duration::from_millis(24));
     }
 
-    /// Completes the deferred Control Center open: captures the clean desktop
-    /// backdrop, renders the glass, and shows the window at opacity zero so the
-    /// fade-in starts smoothly.
+    /// Completes the deferred Control Center open: starts the live glass
+    /// worker; the window is revealed on the first finished glass frame and
+    /// fades in from opacity zero.
     fn finish_cc_open(&mut self) {
         self.cc_capture_at = None;
-        let Some(hwnd) = self.control_center.as_ref().map(|c| c.win.hwnd) else {
+        if self.control_center.is_none() {
+            return;
+        }
+        self.start_cc_live(false);
+    }
+
+    /// Hash of everything that changes the rendered glass layer. When it
+    /// changes (layout resize, theme switch, glass settings) the worker is
+    /// restarted; hover/content changes keep the cached layer.
+    fn cc_live_key(
+        &self,
+        layout: &control_center::ControlLayout,
+        pos: (i32, i32),
+        size: (u32, u32),
+        scale: f32,
+        theme: &crate::theme::Theme,
+    ) -> u64 {
+        let mut k = 0xcbf2_9ce4_8422_2325u64;
+        key_mix(&mut k, pos.0 as i64 as u64);
+        key_mix(&mut k, pos.1 as i64 as u64);
+        key_mix(&mut k, size.0 as u64);
+        key_mix(&mut k, size.1 as u64);
+        key_mix_f32(&mut k, scale);
+        key_mix_f32(&mut k, self.cfg.widget_material);
+        key_mix_f32(&mut k, self.cfg.widget_blur);
+        key_mix_f32(&mut k, self.cfg.refraction);
+        key_mix(&mut k, self.cfg.glass.index() as u64);
+        key_mix_f32(&mut k, theme.dark_mix);
+        key_mix_rgba(&mut k, theme.accent.from);
+        key_mix_rgba(&mut k, theme.accent.to);
+        key_mix_rgba(&mut k, theme.pal.tint);
+        key_mix_rgba(&mut k, theme.pal.hi);
+        key_mix_rgba(&mut k, theme.pal.shadow);
+        key_mix_f32(&mut k, theme.pal.tint_gain);
+        for (r, radius) in control_center::glass_shapes(layout) {
+            for v in r {
+                key_mix_f32(&mut k, v);
+            }
+            key_mix_f32(&mut k, radius);
+        }
+        k
+    }
+
+    /// (Re)starts the Control Center live backdrop worker for its current
+    /// geometry and theme. `reset_show` clears the presented glass base so the
+    /// window waits for the fresh frame before revealing.
+    fn start_cc_live(&mut self, reset_show: bool) {
+        let scale = self.scale.max(0.1);
+        let Some((pos, size, layout)) = self
+            .control_center
+            .as_ref()
+            .map(|c| (c.win.pos, c.win.size, c.layout))
+        else {
             return;
         };
-        self.render_control_center_now();
-        if let Some(c) = self.control_center.as_mut() {
-            c.win.set_opacity(0.0);
-            c.fade = 0.0;
-            c.closing = false;
+        let shapes: Vec<(crate::render::glass_fx::Shape, bool)> =
+            control_center::glass_shapes(&layout)
+                .into_iter()
+                .enumerate()
+                .map(|(i, (r, radius))| {
+                    (
+                        crate::render::glass_fx::Shape {
+                            x: r[0] * scale,
+                            y: r[1] * scale,
+                            w: r[2] * scale,
+                            h: r[3] * scale,
+                            r: radius * scale,
+                        },
+                        i > 0,
+                    )
+                })
+                .collect();
+        let cfg = LiveGlassConfig {
+            pos,
+            size,
+            shapes,
+            scale,
+            theme: self.theme.theme.clone(),
+            style: self.cfg.glass,
+            material: self.cfg.widget_material,
+            refraction: self.cfg.refraction,
+            surface_alpha: GLASS_ALPHA,
+            frost_boost: 0.04,
+            time: self.time,
+            blur: self.cfg.widget_blur,
+            target: TARGET_CC_UI,
+        };
+        let key = self.cc_live_key(&layout, pos, size, scale, &self.theme.theme);
+        let snap = self.control_center.as_ref().and_then(|c| {
+            c.win
+                .snap
+                .clone()
+                .filter(|s| s.len() == size.0 as usize * size.1 as usize)
+        });
+        let live = LiveGlass::start(cfg);
+        if let (Some(live), Some(snap)) = (live.as_ref(), snap) {
+            live.set_snapshot(snap);
         }
-        win::show_no_activate(hwnd);
+        if let Some(c) = self.control_center.as_mut() {
+            c.live = live;
+            c.live_key = key;
+            c.live_started = Instant::now();
+            if reset_show {
+                c.glass_base = None;
+                c.shown = false;
+            } else {
+                c.glass_base = c
+                    .glass_base
+                    .take()
+                    .filter(|p| p.width() == size.0 && p.height() == size.1);
+            }
+        }
     }
 
     fn render_control_center_now(&mut self) {
         let theme = self.theme.theme.clone();
         let scale = self.scale;
-        let Some((pos, size, shapes, hover, active)) = self.control_center.as_ref().map(|c| {
+        // Restart the backdrop worker if geometry/theme changed since it was
+        // started (e.g. Dark Mode toggled from inside the Control Center or
+        // the panel resized after its data changed).
+        let need_restart = self.control_center.as_ref().is_some_and(|c| {
+            c.live_key != self.cc_live_key(&c.layout, c.win.pos, c.win.size, scale, &theme)
+        });
+        if need_restart {
+            self.start_cc_live(false);
+        }
+        let Some((shapes, hover, active, ink_pol)) = self.control_center.as_ref().map(|c| {
             (
-                c.win.pos,
-                c.win.size,
                 control_center::glass_shapes(&c.layout),
                 c.hover,
                 c.active_slider,
+                c.ink_pol,
             )
         }) else {
             return;
         };
-        // Capture the clean desktop behind the floating tiles once (the desktop
-        // widgets are hidden before the deferred capture runs), un-blending our
-        // own previous frame if the panel was resized while open.
-        let rect = self.plane_rect(pos.0, pos.1, size.0, size.1);
-        let dims_ok = self.cc_plane.as_ref().is_some_and(|p| {
-            p.x == rect.0 && p.y == rect.1 && p.w == rect.2 as usize && p.h == rect.3 as usize
-        });
-        if !dims_ok {
-            let mut px = Vec::new();
-            let grabbed = self.sync_cap.as_mut().is_some_and(|cap| {
-                cap.grab(rect.0, rect.1, rect.2 as usize, rect.3 as usize, &mut px)
-            });
-            if grabbed {
-                let mut plane = Plane {
-                    w: rect.2 as usize,
-                    h: rect.3 as usize,
-                    x: rect.0,
-                    y: rect.1,
-                    px,
-                    gen: self.sync_gen,
-                };
-                if let Some(layer) = self.control_center.as_ref().and_then(|c| {
-                    c.win.snap.clone().map(|px| SelfLayer {
-                        target: TARGET_CC_UI,
-                        x: c.win.pos.0,
-                        y: c.win.pos.1,
-                        w: c.win.size.0 as usize,
-                        h: c.win.size.1 as usize,
-                        px,
-                    })
-                }) {
-                    remove_self(
-                        &mut plane,
-                        &[layer],
-                        TARGET_CC_UI,
-                        &mut self.unblend_scratch,
-                    );
-                }
-                self.sync_gen = self.sync_gen.wrapping_add(1);
-                plane.gen = self.sync_gen;
-                self.cc_plane = Some(plane);
-                self.cc_glass = None;
-            }
-        }
-        let material = self.cfg.widget_material;
-        let refraction = self.cfg.refraction;
-        let glass_style = self.cfg.glass;
-        let sigma = blur_sigma(self.cfg.widget_blur, self.cfg.glass, scale);
-        let sharp = crate::glass::blur::boxes_for_gauss(sigma) == [0, 0, 0];
-        // Use the widget glass settings/backdrop with the same adaptive ink
-        // polarity the desktop widgets derive from the backdrop under them.
-        let plane_owned = self.cc_plane.take();
-        let mut blur_cache = std::mem::take(&mut self.cc_blur);
-        let (blurred_ref, bw, bh, bk) = match plane_owned.as_ref() {
-            Some(p) => {
-                let (b, (w, h), k) = blur_cache.get(p, sigma);
-                (Some(b), w, h, k)
-            }
-            None => (None, 0, 0, 1.0),
-        };
         let mut content_theme = theme.clone();
-        if let Some(p) = plane_owned.as_ref() {
-            let ink = crate::widgets::Pal::for_ink(plane_ink_polarity(p));
-            content_theme.pal.ink = ink.text;
-            content_theme.pal.ink2 = ink.sub;
-            content_theme.pal.ink3 = ink.faint;
-        }
-        // Cache the static glass layer (all tiles over the blurred backdrop).
-        // Hover / slider repaints then only copy this layer and redraw the
-        // lightweight content overlay instead of re-running the per-pixel
-        // shader for every tile on every pointer move.
-        let mut gkey = 0xcbf2_9ce4_8422_2325u64;
-        key_mix(&mut gkey, plane_owned.as_ref().map(|p| p.gen).unwrap_or(0));
-        key_mix(&mut gkey, pos.0 as i64 as u64);
-        key_mix(&mut gkey, pos.1 as i64 as u64);
-        key_mix(&mut gkey, size.0 as u64);
-        key_mix(&mut gkey, size.1 as u64);
-        key_mix_f32(&mut gkey, scale);
-        key_mix_f32(&mut gkey, material);
-        key_mix_f32(&mut gkey, self.cfg.widget_blur);
-        key_mix_f32(&mut gkey, refraction);
-        key_mix(&mut gkey, glass_style.index() as u64);
-        key_mix_f32(&mut gkey, theme.dark_mix);
-        key_mix_rgba(&mut gkey, theme.accent.from);
-        key_mix_rgba(&mut gkey, theme.accent.to);
-        key_mix_rgba(&mut gkey, theme.pal.tint);
-        key_mix_rgba(&mut gkey, theme.pal.hi);
-        key_mix_rgba(&mut gkey, theme.pal.shadow);
-        key_mix_f32(&mut gkey, theme.pal.tint_gain);
-        key_mix(&mut gkey, (self.time / 12.0).floor() as i64 as u64);
-        let cached = self.cc_glass.take();
-        let glass_hit = self.cc_glass_key == gkey
-            && cached.as_ref().is_some_and(|g| {
-                g.width() == size.0 && g.height() == size.1
-            });
+        // Control Center tiles follow the wallpaper like the desktop widgets
+        // do: dark wallpapers get light ink even in the light theme (the
+        // clear/mist glass lets the backdrop dominate), so do not clamp the
+        // polarity to dark ink here.
+        let ink = crate::widgets::Pal::for_ink(ink_pol);
+        content_theme.pal.ink = ink.text;
+        content_theme.pal.ink2 = ink.sub;
+        content_theme.pal.ink3 = ink.faint;
         let Some(c) = self.control_center.as_mut() else {
-            self.cc_plane = plane_owned;
-            self.cc_blur = blur_cache;
-            self.cc_glass = cached;
             return;
         };
-        let glass_layer = if glass_hit {
-            if let Some(g) = cached.as_ref() {
-                c.win.pix.data_mut().copy_from_slice(g.data());
+        let (pos, size) = (c.win.pos, c.win.size);
+        let base_ok = c
+            .glass_base
+            .as_ref()
+            .is_some_and(|b| b.width() == size.0 && b.height() == size.1);
+        if base_ok {
+            if let Some(base) = c.glass_base.as_ref() {
+                c.win.pix.data_mut().copy_from_slice(base.data());
             }
-            cached
         } else {
+            // Fallback while the first live frame is pending (or if the
+            // worker could not capture): flat glass tiles without backdrop.
             c.win.pix.data_mut().fill(0);
             for (r, radius) in &shapes {
                 let spec = crate::render::glass_fx::GlassSpec {
@@ -19637,33 +19997,31 @@ impl App {
                         h: r[3] * scale,
                         r: radius * scale,
                     },
-                    plane: plane_owned.as_ref(),
-                    blurred: blurred_ref,
-                    blur_w: bw,
-                    blur_h: bh,
-                    blur_k: bk,
+                    plane: None,
+                    blurred: None,
+                    blur_w: 0,
+                    blur_h: 0,
+                    blur_k: 1.0,
                     scale,
                     dark: theme.dark_mix,
                     pal: &theme.pal,
                     accent_from: theme.accent.from,
                     accent_to: theme.accent.to,
-                    style: glass_style,
-                    material,
-                    refraction,
+                    style: self.cfg.glass,
+                    material: self.cfg.widget_material,
+                    refraction: self.cfg.refraction,
                     time: self.time,
-                    surface_alpha: GLASS_ALPHA,
+                    surface_alpha: 1.0,
                     frost_boost: 0.04,
                     glow: theme.accent.solid.with_a(0.0),
                     shadow: 0.0,
                     hover: 0.0,
                     composite: false,
-                    sharp_backdrop: sharp || blurred_ref.is_none(),
+                    sharp_backdrop: true,
                 };
                 crate::render::glass_fx::paint_glass(&mut c.win.pix, &spec);
             }
-            self.cc_glass_key = gkey;
-            Some(c.win.pix.clone())
-        };
+        }
         control_center::paint_control_center_over_glass(
             &mut c.win.pix,
             &c.data,
@@ -19673,10 +20031,10 @@ impl App {
             hover,
             active,
         );
-        let _ = c.win.present();
-        self.cc_glass = glass_layer;
-        self.cc_plane = plane_owned;
-        self.cc_blur = blur_cache;
+        let snap = c.win.present();
+        if let (Some(snap), Some(live)) = (snap, c.live.as_ref()) {
+            live.set_snapshot(snap);
+        }
     }
 
     fn refresh_control_center(&mut self) {
@@ -20217,12 +20575,20 @@ impl App {
     fn status_fullscreen_overlay(&self) -> bool {
         self.cfg.top_bar
             && self.fullscreen_fg
-            && self.cfg.top_bar_fullscreen_mode == TopBarFullscreenMode::Overlay
+            && matches!(
+                self.cfg.top_bar_fullscreen_mode,
+                TopBarFullscreenMode::Overlay | TopBarFullscreenMode::Docked
+            )
     }
 
-    /// Reserve mode reserves a top work-area strip whenever the bar is shown.
+    /// Reserve mode reserves a top work-area strip whenever the bar is shown;
+    /// Docked additionally keeps the bar above fullscreen apps.
     fn status_reserve_active(&self) -> bool {
-        self.cfg.top_bar && self.cfg.top_bar_fullscreen_mode == TopBarFullscreenMode::Reserve
+        self.cfg.top_bar
+            && matches!(
+                self.cfg.top_bar_fullscreen_mode,
+                TopBarFullscreenMode::Reserve | TopBarFullscreenMode::Docked
+            )
     }
 
     /// Fullscreen apps that still cover the whole monitor (borderless
@@ -22213,6 +22579,10 @@ unsafe extern "system" fn top_panel_proc(
         }
         WM_MOUSEMOVE | WM_LBUTTONUP => {
             app.on_top_panel_mouse(msg, lp);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            app.on_top_panel_wheel(wp);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => LRESULT(0),

@@ -27,11 +27,11 @@ use crate::i18n::Tr;
 use crate::render::widgets::{mp, xf_mul, xf_scale_about, xf_translate, Ui};
 use crate::theme::Theme;
 
-pub const CONSOLE_W: f32 = 920.0;
-pub const CONSOLE_H: f32 = 720.0;
+pub const CONSOLE_W: f32 = 1120.0;
+pub const CONSOLE_H: f32 = 760.0;
 /// No transparent margin: the window is the flat body itself (no drop shadow).
 pub const CONSOLE_PAD: f32 = 0.0;
-pub const CONSOLE_RADIUS: f32 = 12.0;
+pub const CONSOLE_RADIUS: f32 = 14.0;
 pub const PAGE_WIDGETS: usize = 0;
 pub const PAGE_DOCK: usize = 1;
 pub const PAGE_STUDIO: usize = 2;
@@ -40,24 +40,25 @@ pub const PAGE_SYSTEM: usize = 3;
 pub const PAGE_GALLERY: usize = 4;
 /// Status-bar items and pointer-reveal trigger.
 pub const PAGE_STATUS: usize = 5;
-/// Left sidebar entries: Desktop, Dock, Status bar, Appearance, System, Widget library.
+/// Sidebar order, grouped like Atrium's settings:
+/// 外观 (Appearance, Desktop) · 界面 (Status bar, Dock) · 更多 (Widgets, System).
 pub const NAV_COUNT: usize = 6;
-pub const NAV_DESKTOP: usize = 0;
-pub const NAV_DOCK: usize = 1;
+pub const NAV_STUDIO: usize = 0;
+pub const NAV_DESKTOP: usize = 1;
 pub const NAV_STATUS: usize = 2;
-pub const NAV_STUDIO: usize = 3;
-pub const NAV_SYSTEM: usize = 4;
-pub const NAV_GALLERY: usize = 5;
+pub const NAV_DOCK: usize = 3;
+pub const NAV_GALLERY: usize = 4;
+pub const NAV_SYSTEM: usize = 5;
 
 pub fn nav_page(nav: usize) -> usize {
     match nav {
-        NAV_DESKTOP => PAGE_WIDGETS,
-        NAV_DOCK => PAGE_DOCK,
-        NAV_STATUS => PAGE_STATUS,
         NAV_STUDIO => PAGE_STUDIO,
-        NAV_SYSTEM => PAGE_SYSTEM,
+        NAV_DESKTOP => PAGE_WIDGETS,
+        NAV_STATUS => PAGE_STATUS,
+        NAV_DOCK => PAGE_DOCK,
         NAV_GALLERY => PAGE_GALLERY,
-        _ => PAGE_WIDGETS,
+        NAV_SYSTEM => PAGE_SYSTEM,
+        _ => PAGE_STUDIO,
     }
 }
 
@@ -97,15 +98,20 @@ pub const CAPTION_H: f32 = 34.0;
 
 type R4 = (f32, f32, f32, f32);
 
-const SIDEBAR_W: f32 = 212.0;
-const MX0: f32 = 236.0;
-const MX1: f32 = 892.0;
+const SIDEBAR_W: f32 = 200.0;
+const MX0: f32 = 224.0;
+const MX1: f32 = 830.0;
 const CW: f32 = MX1 - MX0;
+/// Live preview column on the right (hidden on the full-width gallery page).
+const PV_X: f32 = 852.0;
+const PV_W: f32 = CONSOLE_W - PV_X - 24.0;
+const PV_Y: f32 = 100.0;
+const PV_H: f32 = CONSOLE_H - PV_Y - 24.0;
 const NAV_X: f32 = 12.0;
-const NAV_W: f32 = 188.0;
-const NAV_H: f32 = 36.0;
-const NAV_Y0: f32 = 96.0;
-const NAV_STEP: f32 = 42.0;
+const NAV_W: f32 = 176.0;
+const NAV_H: f32 = 38.0;
+/// Nav rows grouped under three captions (外观 / 界面 / 更多).
+const NAV_YS: [f32; NAV_COUNT] = [98.0, 142.0, 210.0, 254.0, 322.0, 366.0];
 const BTN_W: f32 = 42.0;
 const BTN_H: f32 = 30.0;
 /// Dock app tiles: four columns × three rows per page — up to 11 pinned apps
@@ -118,13 +124,13 @@ const PIN_COLS: usize = 4;
 const TILE_W: f32 = (CW - (PIN_COLS - 1) as f32 * TILE_GAP) / PIN_COLS as f32;
 const DOCK_TOGGLE_H: f32 = 48.0;
 const DOCK_GRID_GAP: f32 = 6.0;
-const DOCK_OPTS_Y: f32 = 172.0;
-const DOCK_BOTTOM_SLIDER_Y: f32 = 338.0;
+const DOCK_OPTS_Y: f32 = 180.0;
+const DOCK_BOTTOM_SLIDER_Y: f32 = 346.0;
 const DOCK_BOTTOM_SLIDER_H: f32 = 40.0;
-const TOPBAR_SHOW_Y: f32 = 380.0;
-const TOPBAR_MODE_Y: f32 = 434.0;
-const PINNED_TITLE_Y: f32 = 556.0;
-const TILE_Y0: f32 = 570.0;
+const TOPBAR_SHOW_Y: f32 = 388.0;
+const TOPBAR_MODE_Y: f32 = 442.0;
+const PINNED_TITLE_Y: f32 = 564.0;
+const TILE_Y0: f32 = 578.0;
 
 const SLIDER_X0: f32 = MX0 + 152.0;
 const SLIDER_X1: f32 = MX1 - 76.0;
@@ -204,7 +210,7 @@ pub fn layout(dock_len: usize) -> Layout {
     let close = (CONSOLE_W - 48.0, 3.0, BTN_W, BTN_H);
     let min = (CONSOLE_W - 92.0, 3.0, BTN_W, BTN_H);
     let nav: [R4; NAV_COUNT] =
-        std::array::from_fn(|i| (NAV_X, NAV_Y0 + i as f32 * NAV_STEP, NAV_W, NAV_H));
+        std::array::from_fn(|i| (NAV_X, NAV_YS[i.min(NAV_COUNT - 1)], NAV_W, NAV_H));
     let size_seg = (
         MX1 - 20.0 - 3.0 * SEG_CELL,
         110.0 + (92.0 - SEG_H) * 0.5,
@@ -292,9 +298,9 @@ pub fn layout(dock_len: usize) -> Layout {
         let row = i % 7;
         (
             MX0 + col as f32 * (CW * 0.5),
-            210.0 + row as f32 * 56.0,
+            214.0 + row as f32 * 52.0,
             CW * 0.5,
-            56.0,
+            52.0,
         )
     });
     let tab_gap = 10.0;
@@ -551,7 +557,7 @@ pub fn hit_test_page(
                 return ConsoleHit::DockToggle(4);
             }
             if contains(l.top_bar_fs_seg, lx, ly) {
-                return ConsoleHit::TopBarFsCell(cell_at(lx, l.top_bar_fs_seg, 3));
+                return ConsoleHit::TopBarFsCell(cell_at(lx, l.top_bar_fs_seg, 4));
             }
             if contains(l.top_bar_toggle, lx, ly) {
                 return ConsoleHit::Toggle(6);
@@ -987,6 +993,10 @@ struct Ink {
     hover: Rgba,
     track: Rgba,
     accent: Rgba,
+    accent_on: Rgba,
+    main_bg: Rgba,
+    side_top: Rgba,
+    side_bottom: Rgba,
     seg_bg: Rgba,
     seg_knob: Rgba,
     danger: Rgba,
@@ -996,7 +1006,14 @@ struct Ink {
 impl Ink {
     fn new(theme: &Theme) -> Self {
         let acc = theme.accent.solid;
+        let acc_lum = 0.2126 * acc.r + 0.7152 * acc.g + 0.0722 * acc.b;
+        let accent_on = if acc_lum > 0.58 {
+            Rgba::hex(0x0B2115, 0.96)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 0.98)
+        };
         if theme.is_dark() {
+            let deep = Rgba::hex(0x14161A, 1.0);
             Self {
                 pri: Rgba::hex(0xF7F7F7, 1.0),
                 sec: Rgba::hex(0xD2D2D2, 1.0),
@@ -1008,23 +1025,32 @@ impl Ink {
                 hover: Rgba::new(1.0, 1.0, 1.0, 0.085),
                 track: Rgba::new(1.0, 1.0, 1.0, 0.36),
                 accent: acc,
+                accent_on,
+                main_bg: Rgba::hex(0x17191D, 1.0),
+                side_top: acc.lerp(deep, 0.84),
+                side_bottom: Rgba::hex(0x1C1F24, 1.0),
                 seg_bg: Rgba::new(1.0, 1.0, 1.0, 0.065),
                 seg_knob: Rgba::new(1.0, 1.0, 1.0, 0.17),
                 danger: Rgba::hex(0xFF6B6B, 1.0),
                 divider: Rgba::new(1.0, 1.0, 1.0, 0.07),
             }
         } else {
+            let pale = Rgba::hex(0xF3F7F4, 1.0);
             Self {
                 pri: Rgba::hex(0x141414, 1.0),
                 sec: Rgba::hex(0x424242, 1.0),
                 ter: Rgba::hex(0x666666, 1.0),
-                card: Rgba::new(1.0, 1.0, 1.0, 0.82),
-                card_hover: Rgba::new(1.0, 1.0, 1.0, 0.98),
-                border: Rgba::new(0.0, 0.0, 0.0, 0.085),
-                card_hover_border: Rgba::new(0.0, 0.0, 0.0, 0.20),
-                hover: Rgba::new(0.0, 0.0, 0.0, 0.055),
+                card: Rgba::new(1.0, 1.0, 1.0, 0.90),
+                card_hover: Rgba::new(1.0, 1.0, 1.0, 0.99),
+                border: Rgba::new(0.0, 0.0, 0.0, 0.075),
+                card_hover_border: Rgba::new(0.0, 0.0, 0.0, 0.17),
+                hover: Rgba::new(0.0, 0.0, 0.0, 0.05),
                 track: Rgba::new(0.0, 0.0, 0.0, 0.30),
                 accent: acc,
+                accent_on,
+                main_bg: Rgba::hex(0xF4F6F8, 1.0),
+                side_top: acc.lerp(pale, 0.84),
+                side_bottom: Rgba::hex(0xEEF1F3, 1.0),
                 seg_bg: Rgba::new(0.0, 0.0, 0.0, 0.050),
                 seg_knob: Rgba::new(1.0, 1.0, 1.0, 0.95),
                 danger: Rgba::hex(0xC42B1C, 1.0),
@@ -1057,6 +1083,10 @@ fn draw_icon(pix: &mut Pixmap, src: &IconImage, cx: f32, cy: f32, size: f32) {
 
 /// Windows 11 Settings card: translucent surface + hairline border.
 fn card(pix: &mut Pixmap, r: R4, radius: f32, bg: Rgba, border: Rgba, xf: Transform) {
+    if r.2 <= 0.5 || r.3 <= 0.5 {
+        return;
+    }
+    let radius = radius.max(12.0).min(r.2 * 0.5).min(r.3 * 0.5);
     fill_rect_r(pix, r, radius, bg, xf);
     stroke_rect_r(pix, inset(r, 0.5), radius - 0.5, 1.0, border, xf);
 }
@@ -1131,20 +1161,54 @@ pub fn render_base(pix: &mut Pixmap, v: &ConsoleView, theme: &Theme) {
     let body = (ox, oy, CONSOLE_W * s, CONSOLE_H * s);
     let radius = CONSOLE_RADIUS * s;
 
-    // ---- flat solid body (opaque, no shadow, no blur, no capture) ----
-    let solid = if dark {
-        Rgba::hex(0x1F1F22, 1.0)
+    // ---- opaque body: pastel accent sidebar fading into a calm main pane ----
+    // A single horizontal multi-stop gradient keeps the rounded silhouette
+    // clean while giving the left rail the subtle tinted look of Atrium's
+    // settings window.
+    let ink = Ink::new(theme);
+    let side_f = SIDEBAR_W / CONSOLE_W;
+    let stops = [
+        (0.0, ink.side_top),
+        (side_f * 0.94, ink.side_bottom),
+        (side_f + 0.014, ink.main_bg),
+        (1.0, ink.main_bg),
+    ];
+    if let Some(p) = gradient_paint(0.0, 0.0, CONSOLE_W, 0.0, &stops) {
+        fill_rrect(
+            pix,
+            body.0,
+            body.1,
+            body.2,
+            body.3,
+            radius,
+            &p,
+            Transform::identity(),
+        );
     } else {
-        Rgba::hex(0xF3F3F6, 1.0)
-    };
+        fill_rrect(
+            pix,
+            body.0,
+            body.1,
+            body.2,
+            body.3,
+            radius,
+            &solid_paint(ink.main_bg),
+            Transform::identity(),
+        );
+    }
+    // Hairline divider between the rail and the main pane.
     fill_rrect(
         pix,
-        body.0,
-        body.1,
-        body.2,
-        body.3,
-        radius,
-        &solid_paint(solid),
+        body.0 + SIDEBAR_W * s,
+        body.1 + 1.0,
+        1.0,
+        body.3 - 2.0,
+        0.0,
+        &solid_paint(if dark {
+            Rgba::new(1.0, 1.0, 1.0, 0.07)
+        } else {
+            Rgba::new(0.0, 0.0, 0.0, 0.055)
+        }),
         Transform::identity(),
     );
     let border = if dark {
@@ -1338,8 +1402,36 @@ pub fn paint_ui(
         PAGE_GALLERY => (v.tr.console_title_gallery(), v.tr.console_sub_gallery()),
         _ => (v.tr.console_title_system(), v.tr.console_sub_system()),
     };
-    text_at(pix, text, xf, title, MX0, 38.0, 0, FontId::Bold, 25.0, ink.pri);
-    text_at(pix, text, xf, sub, MX0, 72.0, 0, FontId::Regular, 13.5, ink.sec);
+    text_at(pix, text, xf, title, MX0, 38.0, 0, FontId::Bold, 26.0, ink.pri);
+    text_at(pix, text, xf, sub, MX0, 70.0, 0, FontId::Regular, 12.5, ink.ter);
+
+    // Live indicator pill next to the window buttons.
+    if v.page != PAGE_GALLERY {
+        let en = !v.tr.zh;
+        let pill: R4 = (CONSOLE_W - 206.0, 11.0, 94.0, 25.0);
+        fill_rect_r(pix, pill, 12.5, ink.card, xf);
+        stroke_rect_r(pix, inset(pill, 0.5), 12.0, 1.0, ink.border, xf);
+        fill_circle(
+            pix,
+            pill.0 + 15.0,
+            cy_of(pill),
+            3.5,
+            &solid_paint(Rgba::hex(0x30D158, 1.0)),
+            xf,
+        );
+        text_at(
+            pix,
+            text,
+            xf,
+            if en { "Live preview" } else { "实时预览" },
+            pill.0 + 25.0,
+            cy_of(pill),
+            0,
+            FontId::Bold,
+            11.5,
+            ink.sec,
+        );
+    }
 
     // page content slides up a few pixels as the page spring settles
     let slide = (1.0 - Ease::OutCubic.apply(v.fx.page_t.clamp(0.0, 1.0))) * 10.0;
@@ -1352,6 +1444,338 @@ pub fn paint_ui(
         PAGE_GALLERY => paint_gallery(pix, v, &ink, text),
         _ => paint_system(pix, v, &ink, &l, xf_page, text, brand),
     }
+    if v.page != PAGE_GALLERY {
+        paint_preview(pix, v, &ink, xf, text, theme);
+    }
+}
+
+/// Right-hand live preview column: a miniature desktop scene that reacts in
+/// real time to the current theme, accent, glass style and page toggles.
+fn paint_preview(
+    pix: &mut Pixmap,
+    v: &ConsoleView,
+    ink: &Ink,
+    xf: Transform,
+    text: &mut TextSystem,
+    theme: &Theme,
+) {
+    let en = !v.tr.zh;
+    let r: R4 = (PV_X, PV_Y, PV_W, PV_H);
+    let dark0 = theme.is_dark();
+    // Rounded wallpaper card: vertical gradient mixed with the accent colour
+    // plus a diagonal accent sheen, all clipped to the rounded silhouette.
+    let top = if dark0 {
+        theme.accent.solid.lerp(Rgba::hex(0x1A2430, 1.0), 0.72).with_a(1.0)
+    } else {
+        theme.accent.solid.lerp(Rgba::hex(0xD7E7EF, 1.0), 0.78).with_a(1.0)
+    };
+    let bot = if dark0 {
+        Rgba::hex(0x0D141C, 1.0)
+    } else {
+        theme.accent.solid.lerp(Rgba::hex(0x7EA69E, 1.0), 0.74).with_a(1.0)
+    };
+    if let Some(p) = gradient_paint(r.0, r.1, r.0, r.1 + r.3, &[(0.0, top), (1.0, bot)]) {
+        fill_rrect(pix, r.0, r.1, r.2, r.3, 20.0, &p, xf);
+    } else {
+        fill_rrect(pix, r.0, r.1, r.2, r.3, 20.0, &solid_paint(ink.main_bg), xf);
+    }
+    if let Some(p) = gradient_paint(
+        r.0,
+        r.1 + r.3 * 0.12,
+        r.0 + r.2,
+        r.1 + r.3 * 0.56,
+        &[
+            (0.0, Rgba::new(1.0, 1.0, 1.0, if dark0 { 0.16 } else { 0.30 })),
+            (1.0, Rgba::new(1.0, 1.0, 1.0, 0.0)),
+        ],
+    ) {
+        fill_rrect(pix, r.0, r.1, r.2, r.3, 20.0, &p, xf);
+    }
+
+    // Header caption inside the preview card.
+    let label = if en { "Live preview" } else { "实时预览" };
+    text_at(
+        pix,
+        text,
+        xf,
+        label,
+        r.0 + 16.0,
+        r.1 + 24.0,
+        0,
+        FontId::Bold,
+        11.5,
+        if dark0 {
+            Rgba::new(1.0, 1.0, 1.0, 0.86)
+        } else {
+            Rgba::hex(0x1B2A26, 0.80)
+        },
+    );
+    let sub = match v.page {
+        PAGE_STATUS => {
+            if en { "Status bar · entries reflect toggles" } else { "状态栏 · 开关实时反映" }
+        }
+        PAGE_DOCK => {
+            if en { "Dock · pinned apps" } else { "Dock 栏 · 固定应用" }
+        }
+        PAGE_STUDIO => {
+            if en { "Material · theme" } else { "材质 · 主题" }
+        }
+        PAGE_WIDGETS => {
+            if en { "Desktop · recycle & widgets" } else { "桌面 · 回收站与小组件" }
+        }
+        _ => {
+            if en { "System & behaviour" } else { "系统与行为" }
+        }
+    };
+    text_at(
+        pix,
+        text,
+        xf,
+        sub,
+        r.0 + 16.0,
+        r.1 + 42.0,
+        0,
+        FontId::Regular,
+        10.5,
+        if dark0 {
+            Rgba::new(1.0, 1.0, 1.0, 0.64)
+        } else {
+            Rgba::hex(0x1B2A26, 0.60)
+        },
+    );
+
+    // ---- mini desktop widgets / dock / bar depending on the page ----
+    match v.page {
+        PAGE_DOCK => {
+            // Floating mini Dock capsule near the bottom of the preview.
+            let dw = (r.2 - 36.0).min(196.0);
+            let dx = r.0 + (r.2 - dw) * 0.5;
+            let dy = r.1 + r.3 - 86.0;
+            let cap: R4 = (dx, dy, dw, 46.0);
+            fill_rect_r(
+                pix,
+                cap,
+                23.0,
+                if theme.is_dark() {
+                    Rgba::new(1.0, 1.0, 1.0, 0.14)
+                } else {
+                    Rgba::new(1.0, 1.0, 1.0, 0.52)
+                },
+                xf,
+            );
+            stroke_rect_r(pix, inset(cap, 0.5), 22.5, 1.0, Rgba::new(1.0, 1.0, 1.0, 0.42), xf);
+            let targets: Vec<&String> = v.s.dock_items.iter().map(|d| &d.target).take(6).collect();
+            let n = targets.len().max(1) as f32;
+            let step = (dw - 28.0) / n;
+            for (i, t) in targets.iter().enumerate() {
+                let icx = dx + 14.0 + step * (i as f32 + 0.5);
+                let icy = dy + 23.0;
+                if let Some(icon) = v.dock_icons.get(*t) {
+                    draw_icon(pix, icon, icx * xf.sx, icy * xf.sx, 30.0 * xf.sx);
+                } else {
+                    fill_circle(
+                        pix,
+                        icx,
+                        icy,
+                        11.0,
+                        &solid_paint(theme.accent.solid.with_a(0.85)),
+                        xf,
+                    );
+                }
+            }
+            // Recycle dock bubble example.
+            let bub: R4 = (dx + dw - 4.0, dy - 44.0, 40.0, 40.0);
+            fill_circle(pix, cx_of(bub), cy_of(bub), 20.0, &solid_paint(theme.accent.solid.with_a(0.92)), xf);
+            ui_icons::draw(pix, UiIcon::Trash, cx_of(bub), cy_of(bub), 18.0, Rgba::new(1.0, 1.0, 1.0, 0.95), xf);
+        }
+        PAGE_STUDIO => {
+            // Big glass material sample card + accent / theme chips.
+            let g: R4 = (r.0 + 20.0, r.1 + 78.0, r.2 - 40.0, 136.0);
+            let dark = theme.is_dark();
+            let mist = v.s.glass == GlassStyle::Mist;
+            let mat = v.s.material.clamp(0.0, 1.0);
+            let base = if mist {
+                if dark {
+                    Rgba::new(0.82, 0.86, 0.92, 0.20 + 0.36 * mat)
+                } else {
+                    Rgba::new(1.0, 1.0, 1.0, 0.34 + 0.44 * mat)
+                }
+            } else if dark {
+                theme.accent.solid.lerp(Rgba::new(0.1, 0.14, 0.18, 1.0), 0.45).with_a(0.30 + 0.35 * mat)
+            } else {
+                theme.accent.solid.lerp(Rgba::WHITE, 0.55).with_a(0.30 + 0.38 * mat)
+            };
+            fill_rrect(pix, g.0, g.1, g.2, g.3, 18.0, &solid_paint(base), xf);
+            stroke_rrect(pix, g.0 + 1.0, g.1 + 1.0, g.2 - 2.0, g.3 - 2.0, 17.0, 1.5, &solid_paint(if v.s.glass_accent_rim { theme.accent.solid.with_a(0.85) } else { Rgba::new(1.0, 1.0, 1.0, 0.45) }), xf);
+            text_at(
+                pix,
+                text,
+                xf,
+                v.tr.glass_name(v.s.glass),
+                cx_of(g),
+                g.1 + 44.0,
+                1,
+                FontId::Bold,
+                18.0,
+                if dark || mist { Rgba::new(1.0, 1.0, 1.0, 0.94) } else { Rgba::new(0.1, 0.16, 0.14, 0.92) },
+            );
+            text_at(
+                pix,
+                text,
+                xf,
+                &format!("{} {:.0}%", if en { "Material" } else { "材质" }, mat * 100.0),
+                cx_of(g),
+                g.1 + 70.0,
+                1,
+                FontId::Regular,
+                11.5,
+                if dark {
+                    Rgba::new(1.0, 1.0, 1.0, 0.72)
+                } else {
+                    Rgba::hex(0x1B2A26, 0.66)
+                },
+            );
+            // Accent swatch row under the sample.
+            for (i, a) in Accent::ALL.iter().enumerate() {
+                let acc = crate::theme::accent_colors(*a, dark);
+                let sx = r.0 + 28.0 + i as f32 * 28.0;
+                let sy = r.1 + 258.0;
+                fill_circle(pix, sx, sy, 9.0, &solid_paint(acc.solid), xf);
+                if v.s.accent == *a {
+                    stroke_circle(pix, sx, sy, 12.5, 2.0, Rgba::new(1.0, 1.0, 1.0, 0.92), xf);
+                }
+            }
+        }
+        PAGE_WIDGETS => {
+            // Mini recycle card + two widget tiles.
+            let c: R4 = (r.0 + 20.0, r.1 + 82.0, r.2 - 40.0, 74.0);
+            fill_rrect(pix, c.0, c.1, c.2, c.3, 16.0, &solid_paint(if theme.is_dark() { Rgba::new(1.0, 1.0, 1.0, 0.12) } else { Rgba::new(1.0, 1.0, 1.0, 0.62) }), xf);
+            stroke_rrect(pix, c.0 + 0.5, c.1 + 0.5, c.2 - 1.0, c.3 - 1.0, 15.5, 1.0, &solid_paint(theme.accent.solid.with_a(0.45)), xf);
+            ui_icons::draw(pix, UiIcon::Trash, c.0 + 34.0, cy_of(c), 26.0, theme.accent.solid, xf);
+            text_at(pix, text, xf, v.tr.widget_recycle_title(), c.0 + 62.0, c.1 + 28.0, 0, FontId::Bold, 13.0, if theme.is_dark() { Rgba::WHITE } else { Rgba::hex(0x16221E, 0.95) });
+            text_at(pix, text, xf, &v.status_line, c.0 + 62.0, c.1 + 48.0, 0, FontId::Regular, 11.0, if theme.is_dark() { Rgba::new(1.0, 1.0, 1.0, 0.7) } else { Rgba::hex(0x16221E, 0.68) });
+            for (i, (icon, label)) in [
+                (UiIcon::CalendarDays, if en { "Calendar" } else { "日历" }),
+                (UiIcon::CloudSun, if en { "Weather" } else { "天气" }),
+                (UiIcon::Cpu, if en { "System" } else { "系统" }),
+                (UiIcon::BatteryFull, if en { "Battery" } else { "电量" }),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let wx = r.0 + 18.0 + (i % 2) as f32 * (r.2 - 36.0) * 0.5 + 4.0;
+                let wy = r.1 + 178.0 + (i / 2) as f32 * 86.0;
+                let wr: R4 = (wx, wy, (r.2 - 44.0) * 0.5, 74.0);
+                fill_rrect(pix, wr.0, wr.1, wr.2, wr.3, 16.0, &solid_paint(if theme.is_dark() { Rgba::new(1.0, 1.0, 1.0, 0.10) } else { Rgba::new(1.0, 1.0, 1.0, 0.50) }), xf);
+                ui_icons::draw(pix, *icon, wr.0 + 22.0, wr.1 + 24.0, 18.0, theme.accent.solid, xf);
+                text_at(
+                    pix,
+                    text,
+                    xf,
+                    label,
+                    wr.0 + 42.0,
+                    wr.1 + 24.0,
+                    0,
+                    FontId::Bold,
+                    11.0,
+                    if theme.is_dark() {
+                        Rgba::new(1.0, 1.0, 1.0, 0.9)
+                    } else {
+                        Rgba::hex(0x1B2A26, 0.88)
+                    },
+                );
+            }
+        }
+        _ => {
+            // Mini status bar / header mock reflecting the status toggles.
+            let bar: R4 = (r.0 + 12.0, r.1 + 78.0, r.2 - 24.0, 44.0);
+            fill_rrect(pix, bar.0, bar.1, bar.2, bar.3, 22.0, &solid_paint(Rgba::hex(0x16221F, if dark0 { 0.42 } else { 0.56 })), xf);
+            stroke_rrect(pix, bar.0 + 0.5, bar.1 + 0.5, bar.2 - 1.0, bar.3 - 1.0, 21.5, 1.0, &solid_paint(Rgba::new(1.0, 1.0, 1.0, 0.22)), xf);
+            let icy = cy_of(bar);
+            let mut x = bar.0 + 18.0;
+            if v.s.status_start {
+                ui_icons::draw(pix, UiIcon::LayoutGrid, x + 6.0, icy, 15.0, Rgba::hex(0x4DB2FF, 1.0), xf);
+                x += 22.0;
+            }
+            if v.s.status_launchpad {
+                ui_icons::draw(pix, UiIcon::LayoutGrid, x + 6.0, icy, 15.0, Rgba::new(1.0, 1.0, 1.0, 0.9), xf);
+                x += 22.0;
+            }
+            if v.s.status_search {
+                ui_icons::draw(pix, UiIcon::Search, x + 6.0, icy, 15.0, Rgba::new(1.0, 1.0, 1.0, 0.9), xf);
+                x += 22.0;
+            }
+            if v.s.status_weather {
+                ui_icons::draw(pix, UiIcon::CloudSun, x + 12.0, icy, 14.0, Rgba::new(1.0, 1.0, 1.0, 0.9), xf);
+                text_at(pix, text, xf, "-5°", x + 24.0, icy, 0, FontId::Bold, 10.5, Rgba::new(1.0, 1.0, 1.0, 0.92));
+            }
+            // Right side icons: tray, media, battery, Wi-Fi, clock, bell.
+            let mut rx = bar.0 + bar.2 - 16.0;
+            let right_icon = |pix: &mut Pixmap, rx: &mut f32, icon: UiIcon, on: bool| {
+                if on {
+                    *rx -= 17.0;
+                    ui_icons::draw(pix, icon, *rx, icy, 14.0, Rgba::new(1.0, 1.0, 1.0, 0.92), xf);
+                }
+            };
+            right_icon(pix, &mut rx, UiIcon::Bell, v.s.status_notifications);
+            if v.s.status_notifications {
+                rx -= 3.0;
+            }
+            // Clock text block.
+            rx -= 12.0;
+            text_at(pix, text, xf, "21:53", rx, icy, 2, FontId::Bold, 11.5, Rgba::new(1.0, 1.0, 1.0, 0.95));
+            rx -= 34.0;
+            right_icon(pix, &mut rx, UiIcon::BatteryFull, v.s.status_battery);
+            right_icon(pix, &mut rx, UiIcon::Bluetooth, v.s.status_bluetooth);
+            right_icon(pix, &mut rx, UiIcon::Wifi, v.s.status_wifi);
+            right_icon(pix, &mut rx, UiIcon::Headphones, v.s.status_media);
+            right_icon(pix, &mut rx, UiIcon::ChevronUp, v.s.status_tray);
+            // Trigger hotspot hint for the status page.
+            if v.page == PAGE_STATUS {
+                let corner = 20.0;
+                let (cx0, cy0) = match v.s.top_bar_trigger {
+                    crate::config::TopBarTrigger::Left => (r.0 + 10.0, r.1 + 70.0),
+                    crate::config::TopBarTrigger::Right => (r.0 + r.2 - 10.0 - corner, r.1 + 70.0),
+                    crate::config::TopBarTrigger::Both => (r.0 + r.2 - 10.0 - corner, r.1 + 70.0),
+                    crate::config::TopBarTrigger::Edge => (r.0 + (r.2 - 44.0) * 0.5, r.1 + 70.0),
+                };
+                fill_circle(pix, cx0 + corner * 0.5, cy0 + corner * 0.5, 9.0, &solid_paint(theme.accent.solid.with_a(0.30)), xf);
+                if v.s.top_bar_trigger == crate::config::TopBarTrigger::Both {
+                    fill_circle(pix, r.0 + 20.0, cy0 + corner * 0.5, 9.0, &solid_paint(theme.accent.solid.with_a(0.30)), xf);
+                }
+            }
+            // Page-specific caption lines.
+            let lines: [(&str, &str); 2] = match v.page {
+                PAGE_SYSTEM => {
+                    if en {
+                        [("Appearance & motion", "Live backdrop · rich motion"), ("Startup", if v.s.autostart { "Starts with Windows" } else { "Manual start" })]
+                    } else {
+                        [("外观与动效", "实时背景 · 丰富动效"), ("开机启动", if v.s.autostart { "随 Windows 启动" } else { "手动启动" })]
+                    }
+                }
+                _ => {
+                    if en {
+                        [("Top bar", "Click to open panels"), ("Auto-hide", "Reveal from the corner")]
+                    } else {
+                        [("顶部状态栏", "点击打开面板"), ("自动隐藏", "从热角唤出")]
+                    }
+                }
+            };
+            let mut y = bar.1 + 68.0;
+            let (c1, c2) = if dark0 {
+                (Rgba::new(1.0, 1.0, 1.0, 0.92), Rgba::new(1.0, 1.0, 1.0, 0.66))
+            } else {
+                (Rgba::hex(0x1B2A26, 0.88), Rgba::hex(0x1B2A26, 0.60))
+            };
+            for (t1, t2) in lines {
+                text_at(pix, text, xf, t1, r.0 + 20.0, y, 0, FontId::Bold, 11.5, c1);
+                text_at(pix, text, xf, t2, r.0 + 20.0, y + 18.0, 0, FontId::Regular, 10.5, c2);
+                y += 50.0;
+            }
+        }
+    }
+    // Subtle glass sheen over the preview card edge.
+    stroke_rect_r(pix, inset(r, 0.5), 19.5, 1.0, Rgba::new(1.0, 1.0, 1.0, 0.28), xf);
 }
 
 /// Dedicated desktop-widget gallery: the page content itself lives in
@@ -1383,7 +1807,7 @@ fn paint_gallery(pix: &mut Pixmap, v: &ConsoleView, ink: &Ink, text: &mut TextSy
         border: ink.border,
         hover: ink.hover,
         accent: ink.accent,
-        accent_on: Rgba::new(1.0, 1.0, 1.0, 1.0),
+        accent_on: ink.accent_on,
         dark: !ink.is_light(),
     };
     crate::render::gallery::paint(pix, &gv, &pal, text, v.scale);
@@ -1399,45 +1823,48 @@ fn paint_sidebar(
     text: &mut TextSystem,
     brand: Option<&BrandMark>,
 ) {
-    // brand header at the top of the pane: a larger Glass Home mark
+    let en = !v.tr.zh;
+    // ---- brand header ----
     if let Some(m) = brand {
-        let p = mp(xf, 20.0, 22.0);
-        m.draw(pix, p.x, p.y, 44.0 * xf.sx, 1.0, Transform::identity());
+        let p = mp(xf, 24.0, 24.0);
+        m.draw(pix, p.x, p.y, 30.0 * xf.sx, 1.0, Transform::identity());
     }
-    text_at(pix, text, xf, "Glass Home", 76.0, 33.0, 0, FontId::Bold, 15.5, ink.pri);
-    text_at(pix, text, xf, v.tr.console_caption(), 76.0, 52.0, 0, FontId::Regular, 12.0, ink.sec);
+    text_at(pix, text, xf, "Glass Home", 62.0, 22.0, 0, FontId::Bold, 15.0, ink.pri);
+    text_at(pix, text, xf, v.tr.console_caption(), 62.0, 41.0, 0, FontId::Regular, 11.0, ink.sec);
 
-    // navigation items
+    // ---- grouped navigation captions (外观 · 界面 · 更多) ----
+    let captions = [
+        (76.0, if en { "APPEARANCE" } else { "外观" }),
+        (188.0, if en { "INTERFACE" } else { "界面" }),
+        (300.0, if en { "MORE" } else { "更多" }),
+    ];
+    for (y, label) in captions {
+        text_at(pix, text, xf, label, 26.0, y, 0, FontId::Bold, 10.5, ink.ter.with_a(0.92));
+    }
+
+    // ---- navigation pills ----
     for (i, r) in l.nav.iter().enumerate() {
         let selected = nav_selected(i, v.page, v.studio_tab);
         let hover = v.fx.h_nav[i].clamp(0.0, 1.0);
-        let row = (r.0 + 2.0, r.1, r.2 - 4.0, r.3);
+        let row = (r.0 + 8.0, r.1, r.2 - 8.0, r.3);
         if selected {
+            // Accent capsule (Atrium's selected sidebar pill, in the app's
+            // own accent colour with a matching readable ink).
+            fill_rect_r(pix, row, 12.0, ink.accent.with_a(0.93), xf);
+        } else if hover > 0.01 {
             let bg = if ink.is_light() {
-                Rgba::new(1.0, 1.0, 1.0, 0.72)
+                Rgba::new(1.0, 1.0, 1.0, 0.58)
             } else {
                 Rgba::new(1.0, 1.0, 1.0, 0.075)
             };
-            fill_rect_r(pix, row, 6.0, bg, xf);
-            fill_rrect(
-                pix,
-                row.0 + 5.0,
-                cy_of(row) - 8.0,
-                3.0,
-                16.0,
-                1.5,
-                &solid_paint(ink.accent),
-                xf,
-            );
-        } else if hover > 0.01 {
-            fill_rect_r(pix, row, 6.0, ink.hover.fade(hover), xf);
+            fill_rect_r(pix, row, 12.0, bg.fade(hover), xf);
         }
         let col = if selected {
-            ink.pri
+            ink.accent_on
         } else {
-            ink.sec.lerp(ink.pri, hover * 0.6)
+            ink.sec.lerp(ink.pri, hover * 0.65)
         };
-        let c = mp(xf, row.0 + 26.0, cy_of(row));
+        let c = mp(xf, row.0 + 24.0, cy_of(row));
         draw_nav_icon(pix, i, c.x, c.y, 17.0 * xf.sx, col);
         text_at(
             pix,
@@ -1448,33 +1875,58 @@ fn paint_sidebar(
             cy_of(row),
             0,
             if selected { FontId::Bold } else { FontId::Regular },
-            14.0,
+            13.5,
             col,
         );
     }
 
-    // footer + pane separator
+    // ---- live status card at the bottom ----
+    let foot: R4 = (14.0, CONSOLE_H - 86.0, SIDEBAR_W - 28.0, 58.0);
+    card(
+        pix,
+        foot,
+        14.0,
+        if ink.is_light() {
+            Rgba::new(1.0, 1.0, 1.0, 0.52)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 0.055)
+        },
+        ink.border,
+        xf,
+    );
+    let dot_x = foot.0 + 20.0;
+    let dot_y = foot.1 + 22.0;
+    fill_circle(
+        pix,
+        dot_x,
+        dot_y,
+        4.0,
+        &solid_paint(Rgba::hex(0x30D158, 1.0)),
+        xf,
+    );
+    text_at(
+        pix,
+        text,
+        xf,
+        if en { "Live · auto-saved" } else { "实时生效 · 自动保存" },
+        dot_x + 12.0,
+        dot_y,
+        0,
+        FontId::Bold,
+        12.0,
+        ink.pri,
+    );
     text_at(
         pix,
         text,
         xf,
         &v.tr.version_label(),
-        26.0,
-        CONSOLE_H - 26.0,
+        foot.0 + 16.0,
+        foot.1 + 43.0,
         0,
         FontId::Regular,
-        12.0,
+        11.0,
         ink.ter,
-    );
-    fill_rrect(
-        pix,
-        SIDEBAR_W,
-        48.0,
-        1.0,
-        CONSOLE_H - 96.0,
-        0.0,
-        &solid_paint(ink.divider),
-        xf,
     );
 }
 
@@ -1799,7 +2251,7 @@ fn paint_dock_page(
     paint_toggle(pix, l.dock_on_toggle, v.fx.toggle[0], v.fx.h_toggle[0], ink, xf);
 
     // ---- behaviour cards: two columns x three rows, each with title + description ----
-    text_at(pix, text, xf, v.tr.dock_opts_title(), MX0, DOCK_OPTS_Y - 14.0, 0, FontId::Bold, 14.0, ink.sec);
+    text_at(pix, text, xf, v.tr.dock_opts_title(), MX0, DOCK_OPTS_Y - 16.0, 0, FontId::Bold, 14.0, ink.sec);
     for (i, title, desc, r) in [
         (
             0usize,
@@ -1881,7 +2333,7 @@ fn paint_dock_page(
     );
     let fs_labels = v.tr.dock_fullscreen_topbar_modes();
     let fs_cell_hov = match v.hover {
-        ConsoleHit::TopBarFsCell(i) => Some(i.min(2)),
+        ConsoleHit::TopBarFsCell(i) => Some(i.min(3)),
         _ => None,
     };
     paint_segmented(
@@ -2186,7 +2638,7 @@ fn paint_status_page(
 
     // ---- items card (two columns × six rows)
     text_at(pix, text, xf, v.tr.status_items_title(), MX0, 202.0, 0, FontId::Bold, 14.0, ink.sec);
-    let grid: R4 = (MX0, 218.0, CW, 342.0);
+    let grid: R4 = (MX0, 214.0, CW, 368.0);
     card(pix, grid, 8.0, ink.card, ink.border, xf);
     fill_rrect(
         pix,
@@ -2209,7 +2661,7 @@ fn paint_status_page(
                 xf,
             );
         }
-        if i % 6 > 0 {
+        if i % 7 > 0 {
             fill_rrect(
                 pix,
                 row.0 + 18.0,
@@ -2221,8 +2673,8 @@ fn paint_status_page(
                 xf,
             );
         }
-        text_at(pix, text, xf, v.tr.status_row_title(i), row.0 + 22.0, row.1 + 21.0, 0, FontId::Bold, 13.5, ink.pri);
-        text_at(pix, text, xf, v.tr.status_row_desc(i), row.0 + 22.0, row.1 + 39.0, 0, FontId::Regular, 11.5, ink.sec);
+        text_at(pix, text, xf, v.tr.status_row_title(i), row.0 + 22.0, row.1 + 19.0, 0, FontId::Bold, 13.5, ink.pri);
+        text_at(pix, text, xf, v.tr.status_row_desc(i), row.0 + 22.0, row.1 + 37.0, 0, FontId::Regular, 11.5, ink.sec);
         let tr_r: R4 = (
             row.0 + row.2 - 18.0 - TOGGLE_W,
             cy_of(*row) - TOGGLE_H * 0.5,
@@ -2231,7 +2683,7 @@ fn paint_status_page(
         );
         paint_toggle(pix, tr_r, v.fx.status_toggle[i], v.fx.h_status_toggle[i], ink, xf);
     }
-    text_at(pix, text, xf, v.tr.status_footer_hint(), MX0, 582.0, 0, FontId::Regular, 12.0, ink.sec);
+    text_at(pix, text, xf, v.tr.status_footer_hint(), MX0, 596.0, 0, FontId::Regular, 12.0, ink.sec);
 }
 
 fn paint_studio(
@@ -2629,8 +3081,8 @@ mod tests {
             {
                 assert_eq!(hit_test(PAGE_DOCK, r.0 + 80.0, cy_of(*r), n, 0), ConsoleHit::DockToggle(i));
             }
-            for i in 0..3 {
-                let x = l.top_bar_fs_seg.0 + l.top_bar_fs_seg.2 / 3.0 * (i as f32 + 0.5);
+            for i in 0..4 {
+                let x = l.top_bar_fs_seg.0 + l.top_bar_fs_seg.2 / 4.0 * (i as f32 + 0.5);
                 assert_eq!(
                     hit_test(PAGE_DOCK, x, cy_of(l.top_bar_fs_seg), n, 0),
                     ConsoleHit::TopBarFsCell(i)

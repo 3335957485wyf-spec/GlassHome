@@ -94,13 +94,18 @@ pub enum TopBarFullscreenMode {
     /// so maximised / snapped / fullscreen-to-work-area apps stop below it.
     /// Apps that ignore the work area fall back to the top-edge reveal.
     Reserve,
+    /// Keep the bar visible above fullscreen apps (like Overlay) *and* reserve
+    /// the top work-area strip at the same time, so maximised windows dock
+    /// right below it and never cover it.
+    Docked,
 }
 
 impl TopBarFullscreenMode {
-    pub const ALL: [TopBarFullscreenMode; 3] = [
+    pub const ALL: [TopBarFullscreenMode; 4] = [
         TopBarFullscreenMode::Overlay,
         TopBarFullscreenMode::AutoHide,
         TopBarFullscreenMode::Reserve,
+        TopBarFullscreenMode::Docked,
     ];
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|&m| m == self).unwrap_or(0)

@@ -69,6 +69,11 @@ pub struct PanelData {
     pub month: u32, // 1..12
     pub day: u32,   // 1..31
     pub weekday: i32, // 0 = Monday .. 6 = Sunday
+    /// Calendar month being viewed (0 = today's month).
+    pub cal_view_year: i32,
+    pub cal_view_month: u32,
+    /// Selected day in the viewed month (0 = none).
+    pub cal_selected: u32,
     // weather
     pub weather_ok: bool,
     pub weather_city: String,
@@ -115,12 +120,16 @@ pub enum PanelHit {
     MediaPrev,
     MediaPlay,
     MediaNext,
+    CalendarPrev,
+    CalendarNext,
+    CalendarToday,
+    CalendarDay(u32),
 }
 
 /// Logical rectangles `[x, y, w, h]` of the popup. A rect that is not present
 /// (media controls when nothing is playing, weather rows when there is no
 /// forecast) is all zeros. Every rect is clamped inside `visible`.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PanelLayout {
     /// Full panel card rect: always `[0, 0, w, h]`.
     pub visible: [f32; 4],
@@ -136,6 +145,37 @@ pub struct PanelLayout {
     /// Weather daily forecast rows (up to 4; only the first `weather_days_n` are used).
     pub weather_days: [[f32; 4]; 4],
     pub weather_days_n: usize,
+    /// Calendar navigation buttons and day cells (zero for other panels).
+    pub cal_prev: [f32; 4],
+    pub cal_next: [f32; 4],
+    pub cal_today: [f32; 4],
+    pub cal_cells: [[f32; 4]; 42],
+    /// Day of month for each cell (0 for leading/trailing days of the
+    /// adjacent months, which are not clickable).
+    pub cal_cell_days: [u32; 42],
+    pub cal_cells_n: usize,
+}
+
+impl Default for PanelLayout {
+    fn default() -> Self {
+        Self {
+            visible: [0.0; 4],
+            close: [0.0; 4],
+            media_prev: [0.0; 4],
+            media_play: [0.0; 4],
+            media_next: [0.0; 4],
+            weather_hours: [[0.0; 4]; 6],
+            weather_hours_n: 0,
+            weather_days: [[0.0; 4]; 4],
+            weather_days_n: 0,
+            cal_prev: [0.0; 4],
+            cal_next: [0.0; 4],
+            cal_today: [0.0; 4],
+            cal_cells: [[0.0; 4]; 42],
+            cal_cell_days: [0; 42],
+            cal_cells_n: 0,
+        }
+    }
 }
 
 /// Logical layout of `kind` for `data`, sized to its content and capped at
@@ -153,6 +193,12 @@ pub fn layout(kind: PanelKind, data: &PanelData, text: &mut TextSystem, max_widt
         weather_hours_n: p.weather_hours_n,
         weather_days: p.weather_days,
         weather_days_n: p.weather_days_n,
+        cal_prev: p.cal_prev,
+        cal_next: p.cal_next,
+        cal_today: p.cal_today,
+        cal_cells: p.cal_cells,
+        cal_cell_days: p.cal_cell_days,
+        cal_cells_n: p.cal_cells_n,
     }
 }
 
@@ -186,6 +232,22 @@ pub fn hit_test(
         }
         if inside(p.media_next) {
             return PanelHit::MediaNext;
+        }
+    }
+    if kind == PanelKind::Calendar {
+        if inside(p.cal_prev) {
+            return PanelHit::CalendarPrev;
+        }
+        if inside(p.cal_next) {
+            return PanelHit::CalendarNext;
+        }
+        if inside(p.cal_today) {
+            return PanelHit::CalendarToday;
+        }
+        for i in 0..p.cal_cells_n.min(42) {
+            if p.cal_cell_days[i] > 0 && inside(p.cal_cells[i]) {
+                return PanelHit::CalendarDay(p.cal_cell_days[i]);
+            }
         }
     }
     PanelHit::None
@@ -246,7 +308,7 @@ pub fn paint_top_panel(
         PanelKind::Weather => paint_weather(pix, &p, data, theme, text, s, xf),
         PanelKind::System => paint_system(pix, &p, data, theme, text, s, xf),
         PanelKind::Battery => paint_battery(pix, &p, data, theme, text, s, xf),
-        PanelKind::Calendar => paint_calendar(pix, &p, data, theme, text, s, xf),
+        PanelKind::Calendar => paint_calendar(pix, &p, data, theme, text, s, xf, hover),
         PanelKind::Media => paint_media(pix, &p, data, theme, text, s, xf, hover),
         PanelKind::Notifications => paint_notifications(pix, &p, data, theme, text, s, xf),
     }
@@ -285,8 +347,11 @@ const BATTERY_EMPTY_H: f32 = 106.0;
 // Calendar
 const CAL_HERO_H: f32 = 102.0;
 const CAL_GAP: f32 = 12.0;
+const CAL_NAV_H: f32 = 40.0;
 const CAL_WEEK_H: f32 = 24.0;
-const CAL_CELL_H: f32 = 36.0;
+/// Two-line cells: the day number sits in a pill above a small lunar/festival
+/// caption.
+const CAL_CELL_H: f32 = 50.0;
 const CAL_NOTE_H: f32 = 16.0;
 
 // Media
@@ -316,6 +381,12 @@ struct Plan {
     media_prev: [f32; 4],
     media_play: [f32; 4],
     media_next: [f32; 4],
+    cal_prev: [f32; 4],
+    cal_next: [f32; 4],
+    cal_today: [f32; 4],
+    cal_cells: [[f32; 4]; 42],
+    cal_cell_days: [u32; 42],
+    cal_cells_n: usize,
 }
 
 fn panel_title(kind: PanelKind, english: bool) -> &'static str {
@@ -384,12 +455,18 @@ fn plan(kind: PanelKind, data: &PanelData, _text: &mut TextSystem, max_width: f3
         media_prev: [0.0; 4],
         media_play: [0.0; 4],
         media_next: [0.0; 4],
+        cal_prev: [0.0; 4],
+        cal_next: [0.0; 4],
+        cal_today: [0.0; 4],
+        cal_cells: [[0.0; 4]; 42],
+        cal_cell_days: [0; 42],
+        cal_cells_n: 0,
     };
     let h = match kind {
         PanelKind::Weather => plan_weather(&mut p, data),
         PanelKind::System => plan_system(&p),
         PanelKind::Battery => plan_battery(&p, data),
-        PanelKind::Calendar => plan_calendar(&p, data),
+        PanelKind::Calendar => plan_calendar(&mut p, data),
         PanelKind::Media => plan_media(&mut p, data),
         PanelKind::Notifications => plan_notifications(data),
     };
@@ -413,6 +490,14 @@ fn plan(kind: PanelKind, data: &PanelData, _text: &mut TextSystem, max_width: f3
     }
     for r in [&mut p.media_prev, &mut p.media_play, &mut p.media_next] {
         *r = fit_rect(r[0], r[1], r[2], r[3], p.w, p.h);
+    }
+    for r in [&mut p.cal_prev, &mut p.cal_next, &mut p.cal_today] {
+        *r = fit_rect(r[0], r[1], r[2], r[3], p.w, p.h);
+    }
+    let cells_n = p.cal_cells_n.min(42);
+    for i in 0..cells_n {
+        let r = p.cal_cells[i];
+        p.cal_cells[i] = fit_rect(r[0], r[1], r[2], r[3], p.w, p.h);
     }
     p
 }
@@ -473,10 +558,32 @@ fn plan_battery(_p: &Plan, data: &PanelData) -> f32 {
     }
 }
 
-fn plan_calendar(p: &Plan, data: &PanelData) -> f32 {
-    let _ = p;
+fn plan_calendar(p: &mut Plan, data: &PanelData) -> f32 {
     let c = calendar_state(data);
-    let days_y = BODY_TOP + CAL_HERO_H + CAL_GAP + CAL_WEEK_H;
+    let iw = (p.w - 2.0 * p.pad).max(0.0);
+    let nav_y = BODY_TOP + CAL_HERO_H + CAL_GAP;
+    p.cal_prev = [p.pad, nav_y + 4.0, 30.0, 30.0];
+    p.cal_next = [p.pad + 34.0, nav_y + 4.0, 30.0, 30.0];
+    p.cal_today = [p.w - p.pad - 62.0, nav_y + 6.0, 62.0, 26.0];
+    let week_y = nav_y + CAL_NAV_H;
+    let days_y = week_y + CAL_WEEK_H;
+    let col_w = iw / 7.0;
+    let total = (c.weeks * 7).min(42);
+    p.cal_cells_n = total;
+    let dim_i = c.dim as i32;
+    for idx in 0..total {
+        let row = idx / 7;
+        let col = idx % 7;
+        let raw = idx as i32 - c.first + 1;
+        let day = if raw >= 1 && raw <= dim_i { raw as u32 } else { 0 };
+        p.cal_cell_days[idx] = day;
+        p.cal_cells[idx] = [
+            p.pad + col_w * col as f32,
+            days_y + CAL_CELL_H * row as f32,
+            col_w,
+            CAL_CELL_H,
+        ];
+    }
     let grid_bottom = days_y + CAL_CELL_H * c.weeks as f32;
     let note = if c.weekday_mismatch {
         CAL_NOTE_H + 8.0
@@ -580,20 +687,37 @@ struct CalState {
 fn calendar_state(data: &PanelData) -> CalState {
     let valid_year = (1..=9999).contains(&data.year);
     let valid_month = (1..=12).contains(&data.month);
-    let year = if valid_year { data.year } else { 2026 };
-    let month = if valid_month { data.month } else { 1 };
-    let dim = days_in_month(year, month);
-    let date_valid = valid_year && valid_month && data.day >= 1 && data.day <= dim;
+    let today_year = if valid_year { data.year } else { 2026 };
+    let today_month = if valid_month { data.month } else { 1 };
+    let today_dim = days_in_month(today_year, today_month);
+    let date_valid = valid_year && valid_month && data.day >= 1 && data.day <= today_dim;
     let day = if date_valid { data.day } else { 1 };
+    // The grid can be navigated to any month; 0/0 (or out-of-range) means
+    // "follow today's month".
+    let (year, month) = if (1..=9999).contains(&data.cal_view_year)
+        && (1..=12).contains(&data.cal_view_month)
+    {
+        (data.cal_view_year, data.cal_view_month)
+    } else {
+        (today_year, today_month)
+    };
+    let dim = days_in_month(year, month);
     let first = weekday_of(year, month, 1);
     let weeks = ((first as u32 + dim).div_ceil(7) as usize).clamp(4, 6);
-    let weekday_mismatch =
-        date_valid && (0..=6).contains(&data.weekday) && data.weekday != weekday_of(year, month, day);
+    let viewing_today = year == today_year && month == today_month;
+    let weekday_mismatch = date_valid
+        && viewing_today
+        && (0..=6).contains(&data.weekday)
+        && data.weekday != weekday_of(today_year, today_month, day);
     CalState {
         year,
         month,
         day,
-        today: if date_valid { Some(data.day) } else { None },
+        today: if date_valid && viewing_today {
+            Some(data.day)
+        } else {
+            None
+        },
         first,
         dim,
         weeks,
@@ -607,6 +731,14 @@ fn prev_year_month(year: i32, month: u32) -> (i32, u32) {
     } else {
         (year, month - 1)
     }
+}
+
+fn month_name_en(month: u32) -> &'static str {
+    const MO: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September",
+        "October", "November", "December",
+    ];
+    MO[(month.clamp(1, 12) - 1) as usize]
 }
 
 fn fallback_date(cal: &CalState, english: bool) -> String {
@@ -916,17 +1048,21 @@ fn paint_card(pix: &mut Pixmap, w: f32, h: f32, theme: &Theme, xf: Transform) {
     let r = RADIUS.min(w * 0.5).min(h * 0.5);
 
     // Base tinted glass gradient.
+    // The detail panels have no backdrop blur of their own, so the body is
+    // fully opaque: any translucency let high-contrast text of a window behind
+    // the panel ghost through the card.  The tinted gradient, accent washes,
+    // gloss and rim still give it the frosted-glass look.
     let base = if dark {
         [
-            (0.0, Rgba::hex(0x2B3652, 0.94)),
-            (0.50, Rgba::hex(0x182032, 0.95)),
-            (1.0, Rgba::hex(0x0B101B, 0.97)),
+            (0.0, Rgba::hex(0x2B3652, 1.0)),
+            (0.50, Rgba::hex(0x182032, 1.0)),
+            (1.0, Rgba::hex(0x0B101B, 1.0)),
         ]
     } else {
         [
-            (0.0, Rgba::new(1.0, 1.0, 1.0, 0.93)),
-            (0.50, Rgba::hex(0xF4F7FC, 0.90)),
-            (1.0, Rgba::hex(0xDEE5F2, 0.90)),
+            (0.0, Rgba::new(1.0, 1.0, 1.0, 1.0)),
+            (0.50, Rgba::hex(0xF4F7FC, 1.0)),
+            (1.0, Rgba::hex(0xDEE5F2, 1.0)),
         ]
     };
     if let Some(p) = gradient_paint(0.0, 0.0, 0.0, h, &base) {
@@ -2017,6 +2153,7 @@ fn paint_battery(
 // Calendar / date-time panel
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn paint_calendar(
     pix: &mut Pixmap,
     p: &Plan,
@@ -2025,6 +2162,7 @@ fn paint_calendar(
     text: &mut TextSystem,
     s: f32,
     xf: Transform,
+    hover: PanelHit,
 ) {
     let pal = &theme.pal;
     let dark = theme.is_dark();
@@ -2142,8 +2280,98 @@ fn paint_calendar(
         );
     }
 
+    // ---- month navigation: < 2026年12月 >        [今天] ------------------
+    let nav_y = hy + CAL_HERO_H + CAL_GAP;
+    let nav_cy = nav_y + 19.0;
+    for (hit, r, icon) in [
+        (PanelHit::CalendarPrev, p.cal_prev, UiIcon::ChevronLeft),
+        (PanelHit::CalendarNext, p.cal_next, UiIcon::ChevronRight),
+    ] {
+        if r[2] <= 1.0 {
+            continue;
+        }
+        let hot = hover == hit;
+        let cx = r[0] + r[2] * 0.5;
+        let cy = r[1] + r[3] * 0.5;
+        if hot {
+            fill_circle(
+                pix,
+                cx,
+                cy,
+                13.5,
+                &solid_paint(pal.ink.with_a(if dark { 0.12 } else { 0.08 })),
+                xf,
+            );
+        }
+        ui_icons::draw(
+            pix,
+            icon,
+            cx,
+            cy,
+            16.5,
+            if hot {
+                theme.accent.solid
+            } else {
+                pal.ink2.with_a(0.92)
+            },
+            xf,
+        );
+    }
+    let title_s = if data.english {
+        format!("{} {}", month_name_en(cal.month), cal.year)
+    } else {
+        format!("{}年{}月", cal.year, cal.month)
+    };
+    draw_text(
+        pix,
+        text,
+        &title_s,
+        pad + 76.0,
+        nav_cy,
+        FontId::Bold,
+        14.5,
+        pal.ink.with_a(0.97),
+        (p.cal_today[0] - 10.0 - (pad + 76.0)).max(0.0),
+        s,
+    );
+    if p.cal_today[2] > 1.0 {
+        let hot = hover == PanelHit::CalendarToday;
+        fill_rrect(
+            pix,
+            p.cal_today[0],
+            p.cal_today[1],
+            p.cal_today[2],
+            p.cal_today[3],
+            13.0,
+            &solid_paint(if hot {
+                theme.accent.solid.with_a(if dark { 0.26 } else { 0.16 })
+            } else if dark {
+                Rgba::new(1.0, 1.0, 1.0, 0.08)
+            } else {
+                Rgba::new(0.0, 0.0, 0.0, 0.045)
+            }),
+            xf,
+        );
+        draw_text_center(
+            pix,
+            text,
+            if data.english { "Today" } else { "今天" },
+            p.cal_today[0] + p.cal_today[2] * 0.5,
+            p.cal_today[1] + p.cal_today[3] * 0.5,
+            FontId::Bold,
+            11.5,
+            if hot {
+                theme.accent.solid
+            } else {
+                pal.ink2.with_a(0.95)
+            },
+            p.cal_today[2] - 14.0,
+            s,
+        );
+    }
+
     // ---- month grid (Monday first) ----
-    let grid_y = hy + CAL_HERO_H + CAL_GAP;
+    let grid_y = nav_y + CAL_NAV_H;
     let col_w = iw / 7.0;
     let wk_labels: [&str; 7] = if data.english {
         ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -2184,11 +2412,16 @@ fn paint_calendar(
 
     let days_y = grid_y + CAL_WEEK_H;
     let cell_h = CAL_CELL_H;
-    let pill_r = 16.0_f32.min((col_w * 0.5 - 1.0).max(6.0));
+    let pill_r = 15.0_f32.min((col_w * 0.5 - 2.0).max(10.0));
     let (prev_y, prev_m) = prev_year_month(cal.year, cal.month);
     let prev_dim = days_in_month(prev_y, prev_m) as i32;
     let dim_i = cal.dim as i32;
-    let today_col = theme.accent.solid.with_a(if dark { 0.10 } else { 0.07 });
+    let selected = if (1..=cal.dim).contains(&data.cal_selected) {
+        Some(data.cal_selected)
+    } else {
+        None
+    };
+    let calen = crate::sys::lunar::ChineseCalendar::new();
 
     for idx in 0..(cal.weeks * 7) {
         let row = (idx / 7) as i32;
@@ -2196,6 +2429,7 @@ fn paint_calendar(
         let raw = idx as i32 - cal.first + 1;
         let cx = pad + col_w * (col as f32 + 0.5);
         let cy = days_y + cell_h * row as f32 + cell_h * 0.5;
+        let pill_cy = cy - 8.0;
         let (num, current) = if raw < 1 {
             (prev_dim + raw, false)
         } else if raw > dim_i {
@@ -2204,6 +2438,7 @@ fn paint_calendar(
             (raw, true)
         };
         let is_today = current && Some(num as u32) == cal.today;
+        let is_selected = current && selected == Some(num as u32);
         let num_s = num.to_string();
         let tw = (col_w - 4.0).max(0.0);
         if is_today {
@@ -2212,7 +2447,7 @@ fn paint_calendar(
             soft_shadow(
                 pix,
                 (cx - pill_r) * s,
-                (cy - pill_r) * s,
+                (pill_cy - pill_r) * s,
                 pill_r * 2.0 * s,
                 pill_r * 2.0 * s,
                 pill_r * s,
@@ -2222,31 +2457,31 @@ fn paint_calendar(
             );
             if let Some(gp) = gradient_paint(
                 cx,
-                cy - pill_r,
+                pill_cy - pill_r,
                 cx,
-                cy + pill_r,
+                pill_cy + pill_r,
                 &[(0.0, theme.accent.from), (1.0, theme.accent.to)],
             ) {
-                fill_circle(pix, cx, cy, pill_r, &gp, xf);
+                fill_circle(pix, cx, pill_cy, pill_r, &gp, xf);
             }
             if let Some(gp) = gradient_paint(
                 cx,
-                cy - pill_r,
+                pill_cy - pill_r,
                 cx,
-                cy,
+                pill_cy,
                 &[
                     (0.0, Rgba::new(1.0, 1.0, 1.0, 0.30)),
                     (1.0, Rgba::new(1.0, 1.0, 1.0, 0.0)),
                 ],
             ) {
-                fill_circle(pix, cx, cy, pill_r, &gp, xf);
+                fill_circle(pix, cx, pill_cy, pill_r, &gp, xf);
             }
             draw_text_center(
                 pix,
                 text,
                 &num_s,
                 cx,
-                cy,
+                pill_cy,
                 FontId::Bold,
                 13.0,
                 pal.on_accent,
@@ -2254,26 +2489,72 @@ fn paint_calendar(
                 s,
             );
         } else {
+            if is_selected {
+                fill_circle(
+                    pix,
+                    cx,
+                    pill_cy,
+                    pill_r,
+                    &solid_paint(theme.accent.solid.with_a(if dark { 0.22 } else { 0.13 })),
+                    xf,
+                );
+                stroke_circle(
+                    pix,
+                    cx,
+                    pill_cy,
+                    pill_r,
+                    1.8,
+                    theme.accent.solid.with_a(0.95),
+                    xf,
+                );
+            }
             let color = if !current {
                 pal.ink3.with_a(0.42)
+            } else if is_selected {
+                theme.accent.solid
             } else if col >= 5 {
                 pal.ink2.with_a(0.86)
             } else {
                 pal.ink.with_a(0.92)
             };
-            let _ = today_col;
             draw_text_center(
                 pix,
                 text,
                 &num_s,
                 cx,
-                cy,
-                FontId::Regular,
+                pill_cy,
+                if is_selected {
+                    FontId::Bold
+                } else {
+                    FontId::Regular
+                },
                 12.5,
                 color,
                 tw,
                 s,
             );
+        }
+        // Small lunar day / festival caption under the number.
+        if current {
+            if let Some(lbl) = calen.day_label(cal.year, cal.month as i32, num) {
+                let cap_col = if lbl.festival || is_today || is_selected {
+                    theme.accent.solid.with_a(0.95)
+                } else {
+                    pal.ink3.with_a(0.90)
+                };
+                draw_text_center(
+                    pix,
+                    text,
+                    &lbl.text,
+                    cx,
+                    cy + 16.0,
+                    FontId::Regular,
+                    9.5,
+                    cap_col,
+                    (col_w - 2.0).max(0.0),
+                    s,
+                );
+            }
         }
     }
 
@@ -3056,6 +3337,9 @@ mod tests {
             month: 12,
             day: 21,
             weekday: 0,
+            cal_view_year: 0,
+            cal_view_month: 0,
+            cal_selected: 0,
             weather_ok: true,
             weather_city: if english { "Shanghai".into() } else { "上海".into() },
             weather_temp: 5.4,
@@ -3452,13 +3736,24 @@ mod tests {
             );
         }
 
-        // Non-media panels never report media hits.
-        for kind in [
-            PanelKind::Weather,
-            PanelKind::System,
-            PanelKind::Battery,
-            PanelKind::Calendar,
-        ] {
+        // Calendar cells are clickable, but never report media hits.
+        let lc = layout(PanelKind::Calendar, &data, &mut ts, 600.0);
+        assert_eq!(lc.media_prev, [0.0; 4]);
+        assert_eq!(lc.media_play, [0.0; 4]);
+        assert_eq!(lc.media_next, [0.0; 4]);
+        assert!(matches!(
+            hit_test(
+                PanelKind::Calendar,
+                &data,
+                &mut ts,
+                600.0,
+                lc.visible[2] * 0.5,
+                lc.visible[3] * 0.6
+            ),
+            PanelHit::CalendarDay(_) | PanelHit::None
+        ));
+        // Non-media, non-calendar panels never report hits in the body.
+        for kind in [PanelKind::Weather, PanelKind::System, PanelKind::Battery] {
             let l = layout(kind, &data, &mut ts, 600.0);
             assert_eq!(l.media_prev, [0.0; 4]);
             assert_eq!(l.media_play, [0.0; 4]);
@@ -3688,7 +3983,7 @@ mod tests {
         };
         let l6 = layout(PanelKind::Calendar, &six, &mut ts, 600.0);
         assert_eq!(calendar_state(&six).weeks, 6);
-        assert!(l6.visible[3] <= 460.0);
+        assert!(l6.visible[3] <= 560.0);
         let l6w = layout(
             PanelKind::Calendar,
             &PanelData {
@@ -3698,7 +3993,7 @@ mod tests {
             &mut ts,
             600.0,
         );
-        assert!(l6w.visible[3] <= 480.0);
+        assert!(l6w.visible[3] <= 580.0);
     }
 
     // ---- painting --------------------------------------------------------
@@ -4002,6 +4297,9 @@ mod tests {
             month: 12,
             day: 31,
             weekday: 5,
+            cal_view_year: 0,
+            cal_view_month: 0,
+            cal_selected: 0,
             weather_ok: true,
             weather_city: "Very Long City Name That Keeps Going".repeat(3),
             weather_temp: f32::NAN,

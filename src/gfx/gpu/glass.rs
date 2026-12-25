@@ -508,6 +508,9 @@ pub struct GpuBlur {
     sharp: bool,
     out: Option<Rt>,
     tmp: Option<Rt>,
+    /// Half and quarter resolution sources for the 2× / 4× downsample paths.
+    half: Option<Rt>,
+    quarter: Option<Rt>,
 }
 
 impl GpuBlur {
@@ -544,8 +547,16 @@ impl GpuBlur {
             || self.src_h != plane_h
             || (self.out.is_none() && !self.sharp)
         {
-            let half = sigma >= 3.0 && plane_w >= 8 && plane_h >= 8;
-            let (w, h, sig, k) = if half {
+            let quarter = sigma >= 9.0 && plane_w >= 16 && plane_h >= 16;
+            let half = !quarter && sigma >= 3.0 && plane_w >= 8 && plane_h >= 8;
+            let (w, h, sig, k) = if quarter {
+                (
+                    plane_w.div_ceil(4),
+                    plane_h.div_ceil(4),
+                    sigma * 0.25,
+                    0.25,
+                )
+            } else if half {
                 (plane_w.div_ceil(2), plane_h.div_ceil(2), sigma * 0.5, 0.5)
             } else {
                 (plane_w, plane_h, sigma, 1.0)
@@ -553,7 +564,19 @@ impl GpuBlur {
             ensure_rt(&mut self.out, &gpu.device, w as u32, h as u32, BGRA, true)?;
             ensure_rt(&mut self.tmp, &gpu.device, w as u32, h as u32, BGRA, true)?;
             let mut source = plane.clone();
-            if half {
+            if quarter {
+                let w2 = plane_w.div_ceil(2);
+                let h2 = plane_h.div_ceil(2);
+                ensure_rt(&mut self.half, &gpu.device, w2 as u32, h2 as u32, BGRA, true)?;
+                ensure_rt(&mut self.quarter, &gpu.device, w as u32, h as u32, BGRA, true)?;
+                let (half_rt, q_rt) = (
+                    self.half.as_ref().expect("half target"),
+                    self.quarter.as_ref().expect("quarter target"),
+                );
+                glass.downsample(gpu, plane, plane_w, plane_h, half_rt)?;
+                glass.downsample(gpu, half_rt.srv(), w2, h2, q_rt)?;
+                source = q_rt.srv().clone();
+            } else if half {
                 let out = self.out.as_ref().expect("downsample target");
                 glass.downsample(gpu, plane, plane_w, plane_h, out)?;
                 source = out.srv().clone();
@@ -563,7 +586,7 @@ impl GpuBlur {
                 self.out.as_mut().expect("blur output"),
             );
             let blurred = glass.blur_rgb(gpu, &source, tmp, out, w, h, sig)?;
-            self.sharp = !blurred && !half;
+            self.sharp = !blurred && !half && !quarter;
             self.w = w;
             self.h = h;
             self.k = k;

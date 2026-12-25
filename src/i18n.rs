@@ -209,12 +209,12 @@ impl Tr {
     }
     pub fn console_nav(&self, i: usize) -> &'static str {
         match i {
-            0 => self.pick("桌面", "Desktop"),
-            1 => self.pick("Dock 栏", "Dock"),
+            0 => self.pick("外观", "Appearance"),
+            1 => self.pick("桌面组件", "Desktop"),
             2 => self.pick("状态栏", "Status bar"),
-            3 => self.pick("外观", "Appearance"),
-            4 => self.pick("系统", "System"),
-            _ => self.pick("小组件库", "Widget library"),
+            3 => self.pick("Dock 栏", "Dock"),
+            4 => self.pick("小组件库", "Widget library"),
+            _ => self.pick("系统", "System"),
         }
     }
     pub fn console_title_widgets(&self) -> &'static str {
@@ -222,8 +222,8 @@ impl Tr {
     }
     pub fn console_sub_widgets(&self) -> &'static str {
         self.pick(
-            "管理回收站与桌面小组件的显示和尺寸；外观参数在「外观」页调整",
-            "Manage recycle bin and desktop widget visibility and size; appearance parameters live in Appearance",
+            "回收站与桌面小组件的显示和尺寸，修改即时生效",
+            "Recycle bin & desktop widgets: visibility and size, applied live",
         )
     }
     pub fn console_title_dock(&self) -> &'static str {
@@ -231,8 +231,8 @@ impl Tr {
     }
     pub fn console_sub_dock(&self) -> &'static str {
         self.pick(
-            "显示、行为与固定应用；图标、圆角、材质和位置在「外观 → Dock 栏」调整",
-            "Visibility, behaviour and pinned apps; icon size, corners, material and bottom gap are in Appearance → Dock",
+            "Dock 的显示、行为与固定应用；外观参数在「外观 → Dock 栏」",
+            "Dock visibility, behaviour and pinned apps; looks live in Appearance → Dock",
         )
     }
     pub fn console_title_status(&self) -> &'static str {
@@ -240,8 +240,8 @@ impl Tr {
     }
     pub fn console_sub_status(&self) -> &'static str {
         self.pick(
-            "系统托盘式状态栏：开始、搜索、Wi-Fi、蓝牙、日历、通知及各显示项；材质与圆角在「外观 → 状态栏」调整",
-            "System-tray style bar: Start, Search, Wi-Fi, Bluetooth, calendar, notifications and items; material and corner are in Appearance → Status bar",
+            "状态栏入口、显示元素与呼出热区；材质在「外观 → 状态栏」",
+            "Status bar entries, items and reveal hotspots; material lives in Appearance → Status bar",
         )
     }
     pub fn status_trigger_title(&self) -> &'static str {
@@ -312,8 +312,8 @@ impl Tr {
     }
     pub fn console_sub_studio(&self) -> &'static str {
         self.pick(
-            "按回收站卡片、Dock 栏、小组件与顶部状态栏四类调整参数；玻璃风格与颜色主题全局生效",
-            "Tune card parameters by category — Recycle Bin, Dock, Widgets and Top bar; glass style and colour apply globally",
+            "玻璃材质、形态、颜色主题与各界面参数，修改实时生效",
+            "Glass material, shape, colour theme and per-surface parameters, applied live",
         )
     }
     pub fn console_title_system(&self) -> &'static str {
@@ -399,11 +399,11 @@ impl Tr {
     pub fn dock_fullscreen_topbar_title(&self) -> &'static str {
         self.pick("全屏 / 最大化时顶栏", "Top bar in fullscreen")
     }
-    pub fn dock_fullscreen_topbar_modes(&self) -> [&'static str; 3] {
+    pub fn dock_fullscreen_topbar_modes(&self) -> [&'static str; 4] {
         if self.zh {
-            ["覆盖", "边缘唤出", "预留空间"]
+            ["覆盖", "边缘唤出", "预留空间", "全屏保持"]
         } else {
-            ["Overlay", "Top reveal", "Reserve"]
+            ["Overlay", "Reveal", "Reserve", "Docked"]
         }
     }
     pub fn dock_fullscreen_dock_title(&self) -> &'static str {

@@ -29,12 +29,12 @@ pub const PANEL_RADIUS: f32 = 24.0;
 pub const CAPSULE_RADIUS: f32 = 26.0;
 
 pub const COLS: usize = 9;
-pub const ROWS: usize = 4;
-pub const PER_PAGE: usize = COLS * ROWS;
 pub const CELL_W: f32 = 72.0;
 pub const CELL_H: f32 = 88.0;
 pub const GRID_X: f32 = 24.0;
 pub const GRID_Y: f32 = 88.0;
+/// Visible viewport of the continuously scrolling app grid.
+pub const GRID_VIEW_H: f32 = PANEL_H - GRID_Y - 14.0;
 pub const ICON_PX: f32 = 40.0;
 
 pub const SEARCH_X: f32 = 24.0;
@@ -124,7 +124,6 @@ pub enum StartHit {
     Search,
     AllApps,
     Tile(usize),
-    PageDot(usize),
     ListApp(usize),
     Account,
     Wifi,
@@ -152,7 +151,8 @@ pub struct StartView {
     pub list_order: Vec<usize>,
     pub query: String,
     pub all_apps: bool,
-    pub page: usize,
+    /// Continuous scroll offset in logical pixels (may overshoot while
+    /// bouncing; the host animates it back to `0..=scroll_max`).
     pub scroll: f32,
     pub english: bool,
     pub hover: StartHit,
@@ -169,16 +169,15 @@ pub struct StartLayout {
     pub panel: [f32; 4],
     pub search: [f32; 4],
     pub all_btn: [f32; 4],
-    /// Grid cells of the current page: `(logical rect, app index)`.
+    /// Visible grid cells: `(logical rect, app index)`. Rect y may extend
+    /// past the viewport while scrolling; painting clips to `grid_view`.
     pub tiles: Vec<([f32; 4], usize)>,
+    pub grid_view: [f32; 4],
     pub list_view: [f32; 4],
     pub list_rows: Vec<ListRow>,
     pub list_total: f32,
     pub scroll: f32,
     pub scroll_max: f32,
-    pub dots: Vec<[f32; 4]>,
-    pub pages: usize,
-    pub page: usize,
     pub account: [f32; 4],
     pub wifi: [f32; 4],
     pub volume: [f32; 4],
@@ -203,44 +202,46 @@ pub fn layout(view: &StartView) -> StartLayout {
         panel: [0.0, 0.0, PANEL_W, PANEL_H],
         search: [SEARCH_X, SEARCH_Y, SEARCH_W, SEARCH_H],
         all_btn: [ALL_X, ALL_Y, ALL_W, ALL_H],
+        grid_view: [GRID_X, GRID_Y, COLS as f32 * CELL_W, GRID_VIEW_H],
         list_view: [LIST_X, LIST_Y, LIST_W, LIST_BOTTOM - LIST_Y],
         ..Default::default()
     };
 
-    // Grid pages.
-    let pages = view.filtered.len().div_ceil(PER_PAGE).max(1);
-    let page = view.page.min(pages - 1).min(pages.saturating_sub(1));
-    lay.pages = pages;
-    lay.page = page;
-    let start = page * PER_PAGE;
-    for slot in 0..PER_PAGE {
-        let Some(&app) = view.filtered.get(start + slot) else {
-            break;
-        };
-        let col = slot % COLS;
-        let row = slot / COLS;
-        lay.tiles.push((
-            [
-                GRID_X + col as f32 * CELL_W,
-                GRID_Y + row as f32 * CELL_H,
-                CELL_W,
-                CELL_H,
-            ],
-            app,
-        ));
-    }
-    if pages > 1 && !view.all_apps {
-        let step = 16.0;
-        let total = (pages as f32 - 1.0) * step;
-        let cx0 = PANEL_W * 0.5 - total * 0.5;
-        for i in 0..pages {
-            let cx = cx0 + i as f32 * step;
-            lay.dots.push([cx - 8.0, 452.0, 16.0, 20.0]);
+    // Continuous, stepless app grid: every app sits in one vertical flow
+    // (9 columns) and the viewport scrolls freely; only rows intersecting the
+    // viewport are emitted so painting/hit-testing stay cheap.
+    if !view.all_apps {
+        let rows = view.filtered.len().div_ceil(COLS);
+        let total_h = rows as f32 * CELL_H;
+        lay.scroll_max = (total_h - GRID_VIEW_H).max(0.0);
+        let scroll = view.scroll;
+        lay.scroll = scroll;
+        let first = ((scroll / CELL_H).floor().max(0.0)) as usize;
+        let last = (((scroll + GRID_VIEW_H) / CELL_H).ceil().max(0.0) as usize)
+            .min(rows.saturating_sub(1));
+        if rows > 0 {
+            for row in first..=last {
+                for col in 0..COLS {
+                    let idx = row * COLS + col;
+                    let Some(&app) = view.filtered.get(idx) else {
+                        break;
+                    };
+                    lay.tiles.push((
+                        [
+                            GRID_X + col as f32 * CELL_W,
+                            GRID_Y + row as f32 * CELL_H - scroll,
+                            CELL_W,
+                            CELL_H,
+                        ],
+                        app,
+                    ));
+                }
+            }
         }
-    }
-
-    // A-Z list with letter headings (only when not searching).
-    if view.all_apps {
+    } else {
+        // A-Z list with letter headings (only when not searching).
+        let scroll = view.scroll;
+        lay.scroll = scroll;
         // First pass: row heights + contents (independent of scroll).
         let mut probe: Vec<(f32, Option<usize>, Option<char>)> = Vec::new();
         let mut y = 0.0f32;
@@ -263,9 +264,7 @@ pub fn layout(view: &StartView) -> StartLayout {
         lay.list_total = y;
         let max_scroll = (y - (LIST_BOTTOM - LIST_Y)).max(0.0);
         lay.scroll_max = max_scroll;
-        let clamped = view.scroll.clamp(0.0, max_scroll);
-        lay.scroll = clamped;
-        let mut cy = LIST_Y - clamped;
+        let mut cy = LIST_Y - scroll;
         for (h, app, heading) in probe {
             lay.list_rows.push(ListRow {
                 rect: [LIST_X, cy, LIST_W, h],
@@ -340,16 +339,11 @@ pub fn hit_test(view: &StartView, lay: &StartLayout, x: f32, y: f32) -> StartHit
     if in_rect(lay.search, x, y) {
         return StartHit::Search;
     }
-    if !view.all_apps {
+    if !view.all_apps && in_rect(lay.grid_view, x, y) {
         for (r, app) in &lay.tiles {
             if in_rect(*r, x, y) {
                 return StartHit::Tile(*app);
             }
-        }
-    }
-    for (i, d) in lay.dots.iter().enumerate() {
-        if x >= d[0] - 4.0 && x < d[0] + d[2] + 4.0 && (448.0..476.0).contains(&y) {
-            return StartHit::PageDot(i);
         }
     }
     if view.all_apps {
@@ -514,6 +508,50 @@ fn paint_fallback_tile(pix: &mut Pixmap, a: &StartApp, cx: f32, cy: f32, theme: 
     text_center(pix, text, &initial, cx, cy - 1.0, FontId::Bold, 17.0, Rgba::WHITE, s - 8.0, scale);
 }
 
+/// Source-over composites a premultiplied RGBA pixmap onto `dst` at `(ox, oy)`.
+fn composite_over(dst: &mut Pixmap, src: &Pixmap, ox: i32, oy: i32) {
+    let (dw, dh) = (dst.width() as i32, dst.height() as i32);
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    if sw <= 0 || sh <= 0 {
+        return;
+    }
+    let sd = src.data();
+    let dd = dst.data_mut();
+    for y in 0..sh {
+        let dy = oy + y;
+        if dy < 0 || dy >= dh {
+            continue;
+        }
+        for x in 0..sw {
+            let dx = ox + x;
+            if dx < 0 || dx >= dw {
+                continue;
+            }
+            let si = ((y * sw + x) * 4) as usize;
+            let a = sd[si + 3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let di = ((dy * dw + dx) * 4) as usize;
+            if a == 255 {
+                dd[di] = sd[si];
+                dd[di + 1] = sd[si + 1];
+                dd[di + 2] = sd[si + 2];
+                dd[di + 3] = 255;
+            } else {
+                let inv = 255 - a;
+                dd[di] = (sd[si] as u32 + (dd[di] as u32 * inv + 127) / 255).min(255) as u8;
+                dd[di + 1] =
+                    (sd[si + 1] as u32 + (dd[di + 1] as u32 * inv + 127) / 255).min(255) as u8;
+                dd[di + 2] =
+                    (sd[si + 2] as u32 + (dd[di + 2] as u32 * inv + 127) / 255).min(255) as u8;
+                dd[di + 3] =
+                    (a + (dd[di + 3] as u32 * inv + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
 /// Paints the Start menu content over glass already drawn into `pix`. Logical
 /// coordinates are multiplied by `scale` via `xf`.
 #[allow(clippy::too_many_arguments)]
@@ -625,130 +663,183 @@ pub fn paint_content(
         scale,
     );
 
-    // ---- Grid tiles -------------------------------------------------------
+    // ---- Grid tiles (clipped to the scrolling viewport) -------------------
     if !view.all_apps {
-        for (rect, app_idx) in &lay.tiles {
-            let Some(app) = view.apps.get(*app_idx) else {
-                continue;
-            };
-            let cx = rect[0] + rect[2] * 0.5;
-            let icon_cy = rect[1] + 38.0;
-            let hot = view.hover == StartHit::Tile(*app_idx);
-            if hot {
-                hover_plate(pix, [rect[0] + 5.0, rect[1] + 3.0, rect[2] - 10.0, 70.0], 12.0, dark, xf, 1.0);
-            }
-            if let Some(Some(img)) = icons.get(&app.target) {
-                img.draw(
-                    pix,
-                    cx * scale,
-                    icon_cy * scale,
-                    ICON_PX * scale,
-                    1.0,
-                    Transform::identity(),
-                );
-            } else {
-                paint_fallback_tile(pix, app, cx, icon_cy, theme, text, scale, xf);
-            }
-            text_center(
-                pix,
-                text,
-                &app.name,
-                cx,
-                rect[1] + 77.0,
-                FontId::Regular,
-                12.0,
-                ink.with_a(0.98),
-                CELL_W - 6.0,
+        let gv = lay.grid_view;
+        let vw = (gv[2] * scale).round().max(1.0) as u32;
+        let vh = (gv[3] * scale).round().max(1.0) as u32;
+        if let Some(mut vp) = Pixmap::new(vw, vh) {
+            let local_xf = Transform::from_row(
                 scale,
+                0.0,
+                0.0,
+                scale,
+                -gv[0] * scale,
+                -gv[1] * scale,
             );
-        }
-        // Page dots.
-        for (i, d) in lay.dots.iter().enumerate() {
-            let active = i == lay.page;
-            let hot = view.hover == StartHit::PageDot(i);
-            let cx = d[0] + d[2] * 0.5;
-            let cy = d[1] + d[3] * 0.5;
-            let r = if active {
-                3.6
-            } else if hot {
-                3.2
-            } else {
-                2.6
-            };
-            let col = if active {
-                theme.accent.solid
-            } else {
-                ink3.with_a(if hot { 0.9 } else { 0.55 })
-            };
-            fill_circle(pix, cx, cy, r, &solid_paint(col), xf);
-        }
-    }
-
-    // ---- All-apps A-Z list ------------------------------------------------
-    if view.all_apps {
-        let vy0 = lay.list_view[1];
-        let vy1 = lay.list_view[1] + lay.list_view[3];
-        for row in &lay.list_rows {
-            let ry = row.rect[1];
-            if ry + row.rect[3] <= vy0 || ry >= vy1 {
-                continue;
-            }
-            if let Some(letter) = row.heading {
-                text_left(
-                    pix,
-                    text,
-                    &letter.to_string(),
-                    LIST_X + 6.0,
-                    ry + 16.0,
-                    FontId::Bold,
-                    11.5,
-                    ink2.with_a(0.80),
-                    40.0,
-                    scale,
-                );
-            } else if let Some(app_idx) = row.app {
-                let Some(app) = view.apps.get(app_idx) else {
+            for (rect, app_idx) in &lay.tiles {
+                let Some(app) = view.apps.get(*app_idx) else {
                     continue;
                 };
-                let hot = view.hover == StartHit::ListApp(app_idx);
-                if hot {
-                    hover_plate(pix, [row.rect[0] + 2.0, ry + 3.0, row.rect[2] - 8.0, LIST_ROW_H - 6.0], 12.0, dark, xf, 1.0);
+                let r = [rect[0] - gv[0], rect[1] - gv[1], rect[2], rect[3]];
+                if r[1] + r[3] <= 0.0 || r[1] >= gv[3] {
+                    continue;
                 }
-                let row_h = (ry + LIST_ROW_H * 0.5).min(vy1 - 8.0);
+                let cx = r[0] + r[2] * 0.5;
+                let icon_cy = r[1] + 38.0;
+                let hot = view.hover == StartHit::Tile(*app_idx);
+                if hot {
+                    hover_plate(
+                        &mut vp,
+                        [r[0] + 5.0, r[1] + 3.0, r[2] - 10.0, 70.0],
+                        12.0,
+                        dark,
+                        local_xf,
+                        1.0,
+                    );
+                }
                 if let Some(Some(img)) = icons.get(&app.target) {
                     img.draw(
-                        pix,
-                        (LIST_X + 24.0) * scale,
-                        (ry + LIST_ROW_H * 0.5) * scale,
-                        24.0 * scale,
+                        &mut vp,
+                        cx * scale,
+                        icon_cy * scale,
+                        ICON_PX * scale,
                         1.0,
                         Transform::identity(),
                     );
                 } else {
-                    paint_fallback_tile(
-                        pix,
-                        app,
-                        LIST_X + 24.0,
-                        ry + LIST_ROW_H * 0.5,
-                        theme,
-                        text,
-                        scale,
-                        xf,
-                    );
+                    paint_fallback_tile(&mut vp, app, cx, icon_cy, theme, text, scale, local_xf);
                 }
-                text_left(
-                    pix,
+                text_center(
+                    &mut vp,
                     text,
                     &app.name,
-                    LIST_X + 48.0,
-                    row_h,
+                    cx,
+                    r[1] + 77.0,
                     FontId::Regular,
-                    14.0,
+                    12.0,
                     ink.with_a(0.98),
-                    LIST_W - 76.0,
+                    CELL_W - 6.0,
                     scale,
                 );
             }
+            composite_over(
+                pix,
+                &vp,
+                (gv[0] * scale).round() as i32,
+                (gv[1] * scale).round() as i32,
+            );
+        }
+        // Thin scroll indicator while the app flow overflows the viewport.
+        if lay.scroll_max > 0.01 {
+            let track_x = PANEL_W - 14.0;
+            let track_h = GRID_VIEW_H.max(1.0);
+            let frac = (lay.scroll / lay.scroll_max).clamp(0.0, 1.0);
+            let visible_frac = (GRID_VIEW_H / (GRID_VIEW_H + lay.scroll_max)).clamp(0.12, 1.0);
+            let thumb_h = (track_h * visible_frac).max(30.0);
+            let thumb_y = GRID_Y + (track_h - thumb_h) * frac;
+            fill_rrect(
+                pix,
+                track_x,
+                thumb_y,
+                4.0,
+                thumb_h,
+                2.0,
+                &solid_paint(ink2.with_a(0.42)),
+                xf,
+            );
+        }
+    }
+
+    // ---- All-apps A-Z list (clipped to the scrolling viewport) ------------
+    if view.all_apps {
+        let lv = lay.list_view;
+        let vw = (lv[2] * scale).round().max(1.0) as u32;
+        let vh = (lv[3] * scale).round().max(1.0) as u32;
+        if let Some(mut vp) = Pixmap::new(vw, vh) {
+            let local_xf = Transform::from_row(
+                scale,
+                0.0,
+                0.0,
+                scale,
+                -lv[0] * scale,
+                -lv[1] * scale,
+            );
+            for row in &lay.list_rows {
+                let ry = row.rect[1] - lv[1];
+                if ry + row.rect[3] <= 0.0 || ry >= lv[3] {
+                    continue;
+                }
+                if let Some(letter) = row.heading {
+                    text_left(
+                        &mut vp,
+                        text,
+                        &letter.to_string(),
+                        LIST_X - lv[0] + 6.0,
+                        ry + 16.0,
+                        FontId::Bold,
+                        11.5,
+                        ink2.with_a(0.80),
+                        40.0,
+                        scale,
+                    );
+                } else if let Some(app_idx) = row.app {
+                    let Some(app) = view.apps.get(app_idx) else {
+                        continue;
+                    };
+                    let hot = view.hover == StartHit::ListApp(app_idx);
+                    let rx = row.rect[0] - lv[0];
+                    if hot {
+                        hover_plate(
+                            &mut vp,
+                            [rx + 2.0, ry + 3.0, row.rect[2] - 8.0, LIST_ROW_H - 6.0],
+                            12.0,
+                            dark,
+                            local_xf,
+                            1.0,
+                        );
+                    }
+                    if let Some(Some(img)) = icons.get(&app.target) {
+                        img.draw(
+                            &mut vp,
+                            (rx + 24.0) * scale,
+                            (ry + LIST_ROW_H * 0.5) * scale,
+                            24.0 * scale,
+                            1.0,
+                            Transform::identity(),
+                        );
+                    } else {
+                        paint_fallback_tile(
+                            &mut vp,
+                            app,
+                            rx + 24.0,
+                            ry + LIST_ROW_H * 0.5,
+                            theme,
+                            text,
+                            scale,
+                            local_xf,
+                        );
+                    }
+                    text_left(
+                        &mut vp,
+                        text,
+                        &app.name,
+                        rx + 48.0,
+                        ry + LIST_ROW_H * 0.5,
+                        FontId::Regular,
+                        14.0,
+                        ink.with_a(0.98),
+                        LIST_W - 76.0,
+                        scale,
+                    );
+                }
+            }
+            composite_over(
+                pix,
+                &vp,
+                (lv[0] * scale).round() as i32,
+                (lv[1] * scale).round() as i32,
+            );
         }
         if lay.scroll_max > 0.01 {
             let track_x = PANEL_W - 14.0;
@@ -764,7 +855,7 @@ pub fn paint_content(
                 xf,
             );
             let thumb_h = (track_h * (track_h / lay.list_total.max(track_h))).max(28.0);
-            let frac = lay.scroll / lay.scroll_max;
+            let frac = (lay.scroll / lay.scroll_max).clamp(0.0, 1.0);
             let thumb_y = LIST_Y + (track_h - thumb_h) * frac;
             fill_rrect(
                 pix,
@@ -992,7 +1083,6 @@ mod tests {
             list_order,
             query: String::new(),
             all_apps: false,
-            page: 0,
             scroll: 0.0,
             english: false,
             hover: StartHit::None,
@@ -1006,25 +1096,36 @@ mod tests {
     }
 
     #[test]
-    fn grid_pages_and_hits_match_layout() {
-        let view = sample_view();
+    fn grid_scrolls_continuously_and_clips_hits() {
+        let mut view = sample_view();
         let lay = layout(&view);
-        assert_eq!(lay.pages, 3, "80 apps / 36 per page");
-        assert_eq!(lay.tiles.len(), PER_PAGE);
+        assert!(lay.scroll_max > 0.0, "80 apps overflow the 4-row viewport");
+        assert_eq!(lay.scroll_max, (80usize.div_ceil(COLS) as f32 * CELL_H - GRID_VIEW_H).max(0.0));
         let (r, app) = lay.tiles[0];
         assert_eq!(app, 0);
         assert_eq!(hit_test(&view, &lay, r[0] + 10.0, r[1] + 10.0), StartHit::Tile(0));
-        let (r, app) = lay.tiles[PER_PAGE - 1];
-        assert_eq!(app, PER_PAGE - 1);
-        assert_eq!(hit_test(&view, &lay, r[0] + 1.0, r[1] + 1.0), StartHit::Tile(app));
         assert_eq!(hit_test(&view, &lay, 2.0, 2.0), StartHit::None);
-        assert_eq!(lay.dots.len(), 3);
-        for (i, d) in lay.dots.iter().enumerate() {
-            assert_eq!(
-                hit_test(&view, &lay, d[0] + d[2] * 0.5, d[1] + d[3] * 0.5),
-                StartHit::PageDot(i)
-            );
-        }
+        // Scrolling moves the flow by exactly the logical distance, no pages.
+        view.scroll = 500.0;
+        let lay2 = layout(&view);
+        assert_eq!(lay2.scroll, 500.0);
+        let (r2, app2) = lay2
+            .tiles
+            .iter()
+            .find(|(r, _)| r[1] >= GRID_Y && r[1] < GRID_Y + CELL_H)
+            .copied()
+            .expect("a row at the viewport top");
+        assert!(app2 >= COLS);
+        assert_eq!(hit_test(&view, &lay2, r2[0] + 10.0, r2[1] + 10.0), StartHit::Tile(app2));
+        // Overscroll (bounce) is allowed and pans the content with the finger.
+        view.scroll = -40.0;
+        let lay3 = layout(&view);
+        assert_eq!(lay3.tiles[0].0[1], GRID_Y + 40.0, "negative scroll pans down for bounce");
+        assert_eq!(
+            hit_test(&view, &lay3, lay3.tiles[0].0[0] + 8.0, GRID_Y - 20.0),
+            StartHit::None,
+            "content outside the viewport is not clickable"
+        );
     }
 
     #[test]
@@ -1074,11 +1175,18 @@ mod tests {
             hit_test(&view, &lay, first_app.rect[0] + 40.0, first_app.rect[1] + 20.0),
             StartHit::ListApp(app)
         );
-        view.scroll = 100000.0;
+        view.scroll = lay.scroll_max;
         let lay = layout(&view);
-        assert!((lay.scroll - lay.scroll_max).abs() < 0.01);
+        assert_eq!(lay.scroll, lay.scroll_max);
         let last = lay.list_rows.last().unwrap().rect;
         assert!((last[1] + LIST_ROW_H - LIST_BOTTOM).abs() < 0.05);
+        // Overscroll past either end stays free for the bounce animation.
+        view.scroll = -36.0;
+        let lay_top = layout(&view);
+        assert_eq!(lay_top.list_rows[0].rect[1], LIST_Y + 36.0);
+        view.scroll = lay.scroll_max + 48.0;
+        let lay_bot = layout(&view);
+        assert_eq!(lay_bot.scroll, lay.scroll_max + 48.0);
     }
 
     #[test]

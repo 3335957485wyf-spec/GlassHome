@@ -97,9 +97,10 @@ pub enum UiIcon {
     ChevronUp = 77,
     Search = 78,
     Volume = 79,
+    ChevronLeft = 80,
 }
 
-const COUNT: usize = 80;
+const COUNT: usize = 81;
 
 const PNG: [&[u8]; COUNT] = [
     include_bytes!("../../assets/ui/plus.png"),
@@ -182,6 +183,7 @@ const PNG: [&[u8]; COUNT] = [
     include_bytes!("../../assets/ui/chevron-up.png"),
     include_bytes!("../../assets/ui/search.png"),
     include_bytes!("../../assets/ui/volume-2.png"),
+    include_bytes!("../../assets/ui/chevron-left.png"),
 ];
 
 type TintKey = (u8, u32);

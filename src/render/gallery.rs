@@ -44,14 +44,14 @@ pub const KINDS: usize = 14;
 // ---------------------------------------------------------------------------
 
 /// Console content area: `MX0..MX1` horizontally, below the page header.
-const X0: f32 = 236.0;
-const X1: f32 = 892.0;
+const X0: f32 = 224.0;
+const X1: f32 = CONSOLE_W - 24.0;
 const Y0: f32 = 100.0;
 #[cfg(test)]
-const Y1: f32 = 680.0;
+const Y1: f32 = 728.0;
 
 /// Left: 2-column x 7-row widget grid.
-const GRID_X1: f32 = 566.0;
+const GRID_X1: f32 = 554.0;
 const TILE_GAP: f32 = 8.0;
 const TILE_W: f32 = (GRID_X1 - X0 - TILE_GAP) * 0.5;
 const TILE_H: f32 = 76.0;
@@ -63,7 +63,7 @@ const THUMB_PAD: f32 = 11.0;
 const THUMB_RADIUS: f32 = 11.0;
 
 /// Right: selected-widget detail panel.
-const PANEL_X: f32 = 586.0;
+const PANEL_X: f32 = 574.0;
 const PANEL_W: f32 = X1 - PANEL_X;
 const CARD_RADIUS: f32 = 14.0;
 const Y_TITLE: f32 = 110.0;

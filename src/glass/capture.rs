@@ -122,7 +122,15 @@ impl Capturer {
             unsafe {
                 let screen = GetDC(None);
                 let ok = BitBlt(
-                    self.dc, 0, 0, w as i32, h as i32, screen, x, y, SRCCOPY,
+                    self.dc,
+                    0,
+                    0,
+                    w as i32,
+                    h as i32,
+                    screen,
+                    x,
+                    y,
+                    ROP_CODE(0x4000_0000 | 0x00CC_0020),
                 )
                 .is_ok();
                 ReleaseDC(None, screen);
@@ -152,7 +160,15 @@ impl Capturer {
         unsafe {
             let screen = GetDC(None);
             let ok = BitBlt(
-                self.dc, dx as i32, dy as i32, iw as i32, ih as i32, screen, ix0, iy0, SRCCOPY,
+                self.dc,
+                dx as i32,
+                dy as i32,
+                iw as i32,
+                ih as i32,
+                screen,
+                ix0,
+                iy0,
+                ROP_CODE(0x4000_0000 | 0x00CC_0020),
             )
             .is_ok();
             ReleaseDC(None, screen);
