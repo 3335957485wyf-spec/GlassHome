@@ -107,16 +107,44 @@ impl TopBarFullscreenMode {
     }
 }
 
+/// Where the pointer reveals a hidden (auto-hide / fullscreen) top status bar.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TopBarTrigger {
+    /// Legacy behaviour: the whole top screen row reveals the bar.
+    Edge,
+    /// Top-left screen corner (short dwell so window chrome clicks do not trigger it).
+    Left,
+    /// Top-right screen corner (short dwell).
+    #[default]
+    Right,
+    /// Either top corner (short dwell).
+    Both,
+}
+
+impl TopBarTrigger {
+    pub const ALL: [TopBarTrigger; 4] = [
+        TopBarTrigger::Edge,
+        TopBarTrigger::Left,
+        TopBarTrigger::Right,
+        TopBarTrigger::Both,
+    ];
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&t| t == self).unwrap_or(2)
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum GlassStyle {
+    /// Old `aurora` configs migrate here: the aurora effect was removed.
+    #[serde(alias = "aurora")]
     Crystal,
-    Aurora,
     Mist,
 }
 
 impl GlassStyle {
-    pub const ALL: [GlassStyle; 3] = [GlassStyle::Crystal, GlassStyle::Aurora, GlassStyle::Mist];
+    pub const ALL: [GlassStyle; 2] = [GlassStyle::Crystal, GlassStyle::Mist];
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|&s| s == self).unwrap_or(0)
     }
@@ -398,6 +426,34 @@ pub struct Settings {
     /// Fullscreen behaviour of the top status bar.
     #[serde(default)]
     pub top_bar_fullscreen_mode: TopBarFullscreenMode,
+    /// Pointer hot zone that reveals a hidden top status bar.
+    #[serde(default)]
+    pub top_bar_trigger: TopBarTrigger,
+    /// Status bar items (system-tray style controls).
+    #[serde(default = "default_true")]
+    pub status_start: bool,
+    #[serde(default = "default_true")]
+    pub status_search: bool,
+    #[serde(default = "default_true")]
+    pub status_weather: bool,
+    #[serde(default = "default_true")]
+    pub status_task: bool,
+    #[serde(default = "default_true")]
+    pub status_system: bool,
+    #[serde(default = "default_true")]
+    pub status_wifi: bool,
+    #[serde(default = "default_true")]
+    pub status_bluetooth: bool,
+    #[serde(default = "default_true")]
+    pub status_battery: bool,
+    #[serde(default = "default_true")]
+    pub status_media: bool,
+    #[serde(default = "default_true")]
+    pub status_tray: bool,
+    #[serde(default = "default_true")]
+    pub status_notifications: bool,
+    #[serde(default = "default_true")]
+    pub status_control: bool,
     /// Theme-coloured accent rim around glass surfaces (recycle card, desktop
     /// widgets, Dock bubbles). Default on; switch off for neutral glass.
     #[serde(default = "default_true")]
@@ -491,6 +547,19 @@ impl Default for Settings {
             top_bar_corner: 21.0,
             top_bar_blur: 15.0,
             top_bar_fullscreen_mode: TopBarFullscreenMode::AutoHide,
+            top_bar_trigger: TopBarTrigger::Right,
+            status_start: true,
+            status_search: true,
+            status_weather: true,
+            status_task: true,
+            status_system: true,
+            status_wifi: true,
+            status_bluetooth: true,
+            status_battery: true,
+            status_media: true,
+            status_tray: true,
+            status_notifications: true,
+            status_control: true,
             glass_accent_rim: true,
             hide_win_taskbar: false,
             front_schedule: true,
@@ -808,13 +877,17 @@ mod tests {
     fn round_trips_through_json() {
         let s = Settings {
             accent: Accent::Violet,
-            glass: GlassStyle::Aurora,
+            glass: GlassStyle::Mist,
             blur: 31.5,
             ..Default::default()
         };
         let txt = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&txt).unwrap();
         assert_eq!(s, back);
+        // Legacy `aurora` configs migrate to crystal now that the effect is gone.
+        let legacy_txt = txt.replace("\"mist\"", "\"aurora\"");
+        let legacy: Settings = serde_json::from_str(&legacy_txt).unwrap();
+        assert_eq!(legacy.glass, GlassStyle::Crystal);
     }
 
     #[test]

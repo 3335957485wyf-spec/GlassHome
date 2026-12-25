@@ -100,6 +100,10 @@ pub struct ControlCenterData {
     pub muted: bool,
     /// Global material 0..1: higher values frost the panel denser / more opaque.
     pub material: f32,
+    pub wifi_connected: bool,
+    pub wifi_ssid: String,
+    pub bluetooth_present: bool,
+    pub bluetooth_on: bool,
 }
 
 /// Logical rectangles `[x, y, w, h]` of the panel. Every rect is clamped
@@ -624,18 +628,36 @@ fn hit_in_layout(lay: &ControlLayout, lx: f32, ly: f32) -> ControlHit {
 /// Both connectivity tiles are shortcuts to the Windows Settings pages; the
 /// Control Center does not probe radios, scan networks or toggle them itself.
 fn wifi_sub(data: &ControlCenterData) -> String {
-    if data.english {
-        "Open Windows Settings".to_string()
+    if data.wifi_connected {
+        if data.wifi_ssid.is_empty() {
+            if data.english {
+                "Connected".to_string()
+            } else {
+                "已连接".to_string()
+            }
+        } else {
+            data.wifi_ssid.clone()
+        }
+    } else if data.english {
+        "Not connected".to_string()
     } else {
-        "打开系统设置".to_string()
+        "未连接".to_string()
     }
 }
 
 fn bluetooth_sub(data: &ControlCenterData) -> String {
-    if data.english {
-        "Open Windows Settings".to_string()
-    } else {
-        "打开系统设置".to_string()
+    if !data.bluetooth_present {
+        return if data.english {
+            "Open Windows Settings".to_string()
+        } else {
+            "打开系统设置".to_string()
+        };
+    }
+    match (data.bluetooth_on, data.english) {
+        (true, true) => "On".to_string(),
+        (true, false) => "已打开".to_string(),
+        (false, true) => "Off".to_string(),
+        (false, false) => "已关闭".to_string(),
     }
 }
 
@@ -1352,7 +1374,7 @@ fn paint_connection_tile(
         UiIcon::Wifi,
         "Wi-Fi",
         &wifi_label,
-        false,
+        data.wifi_connected,
         theme,
         text,
         s,
@@ -1366,7 +1388,7 @@ fn paint_connection_tile(
         UiIcon::Bluetooth,
         bt_title,
         &bt_sub,
-        false,
+        data.bluetooth_present && data.bluetooth_on,
         theme,
         text,
         s,
@@ -2132,6 +2154,10 @@ mod tests {
             volume: 0.80,
             muted: false,
             material: 0.35,
+            wifi_connected: true,
+            wifi_ssid: "Atrium-5G".into(),
+            bluetooth_present: true,
+            bluetooth_on: true,
         }
     }
 
@@ -2149,6 +2175,10 @@ mod tests {
             volume: 0.5,
             muted: true,
             material: 0.0,
+            wifi_connected: false,
+            wifi_ssid: String::new(),
+            bluetooth_present: true,
+            bluetooth_on: false,
         }
     }
 
@@ -2740,6 +2770,10 @@ mod tests {
             volume: 0.80,
             muted: false,
             material: 0.35,
+            wifi_connected: false,
+            wifi_ssid: String::new(),
+            bluetooth_present: false,
+            bluetooth_on: false,
         };
         type ToggleMut = fn(&mut ControlCenterData);
         let toggles: [(ToggleMut, &'static str); 5] = [
@@ -2974,13 +3008,26 @@ mod tests {
 
     #[test]
     fn state_labels_follow_both_languages() {
-        // Wi-Fi / Bluetooth tiles are Windows Settings shortcuts.
+        // Wi-Fi / Bluetooth tiles show live adapter state; without a detected
+        // radio they fall back to a Windows Settings shortcut.
         let mut d = ControlCenterData::default();
-        assert_eq!(wifi_sub(&d), "打开系统设置");
+        assert_eq!(wifi_sub(&d), "未连接");
         assert_eq!(bluetooth_sub(&d), "打开系统设置");
         d.english = true;
-        assert_eq!(wifi_sub(&d), "Open Windows Settings");
+        assert_eq!(wifi_sub(&d), "Not connected");
         assert_eq!(bluetooth_sub(&d), "Open Windows Settings");
+        d.wifi_connected = true;
+        d.wifi_ssid = "1703-5G".into();
+        d.bluetooth_present = true;
+        d.bluetooth_on = true;
+        assert_eq!(wifi_sub(&d), "1703-5G");
+        assert_eq!(bluetooth_sub(&d), "On");
+        d.bluetooth_on = false;
+        assert_eq!(bluetooth_sub(&d), "Off");
+        d.english = false;
+        assert_eq!(bluetooth_sub(&d), "已关闭");
+        d.bluetooth_on = true;
+        assert_eq!(bluetooth_sub(&d), "已打开");
 
         // Battery states.
         let mut b = ControlCenterData::default();

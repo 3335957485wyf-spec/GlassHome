@@ -153,7 +153,6 @@ pub fn effective_tint(
     let mat = material.clamp(0.0, 1.0);
     let tint_k = match style {
         GlassStyle::Crystal => 1.00,
-        GlassStyle::Aurora => 0.90,
         GlassStyle::Mist => 1.00,
     };
     let tint_a =
@@ -182,11 +181,9 @@ pub fn paint_glass(pix: &mut Pixmap, spec: &GlassSpec) {
     // ---- style profile -------------------------------------------------------
     // refraction factor, tint factor, accent wash, ambient rim strength.
     //   Crystal: full refraction on all four sides + bright bevel highlights.
-    //   Aurora : same refraction as crystal, plus an accent light beam.
     //   Mist   : no refraction at all — pure frosted glass.
     let (refr_k, wash_k, rim_all) = match style {
         GlassStyle::Crystal => (1.00, 0.0, 0.46),
-        GlassStyle::Aurora => (1.00, 1.0, 0.46),
         GlassStyle::Mist => (0.00, 2.0, 0.26),
     };
     let refr = spec.refraction.clamp(0.0, 1.0) * refr_k;
@@ -310,62 +307,14 @@ pub fn paint_glass(pix: &mut Pixmap, spec: &GlassSpec) {
     let sharp_backdrop = spec.sharp_backdrop;
     let has_surface_alpha = spec.surface_alpha < 0.999;
     // Bar-like shapes (the top status bar capsule) are so wide and short that
-    // any x-dependent diagonal feature (specular streaks, aurora ribbons)
-    // stretches into a single thin diagonal line across the whole bar.
+    // x-dependent diagonal features would stretch across the whole bar.
     let wide_bar = sh.w > sh.h * 12.0;
-    // Aurora: per-column tables for the flowing ribbons. Each ribbon's centre
-    // line meanders along x with time, so its height, colour and ray
-    // modulation depend only on the column — no sin() in the pixel loop.
-    let mut aur_y0: Vec<f32> = Vec::new();
-    let mut aur_y1: Vec<f32> = Vec::new();
-    let mut aur_y2: Vec<f32> = Vec::new();
-    let mut aur_col: Vec<[f32; 3]> = Vec::new();
-    let mut aur_ray: Vec<f32> = Vec::new();
-    if style == GlassStyle::Aurora {
-        let n = (x1 - x0 + 1).max(0) as usize;
-        aur_y0.reserve(n);
-        aur_y1.reserve(n);
-        aur_y2.reserve(n);
-        aur_col.reserve(n);
-        aur_ray.reserve(n);
-        let t = spec.time;
-        for px in x0..=x1 {
-            let lx = px as f32 + 0.5 - sh.x;
-            let ax = (lx / sh.w.max(1.0)).clamp(0.0, 1.0);
-            let (y0, y1, y2) = if wide_bar {
-                // Keep ribbons horizontal on bar-like glass so they never
-                // become a shallow diagonal streak.
-                let y0 = 0.42 + 0.08 * (ax * 5.2 - t * 0.55).sin();
-                let y1 = 0.72 + 0.06 * (ax * 4.1 - t * 0.42 + 1.7).sin();
-                let y2 = y0 - 0.085 + 0.020 * (ax * 9.0 + t * 0.8).sin();
-                (y0, y1, y2)
-            } else {
-                (
-                    0.20 + 0.40 * ax + 0.10 * (ax * 5.2 - t * 0.55).sin(),
-                    0.66 + 0.20 * ax + 0.07 * (ax * 4.1 - t * 0.42 + 1.7).sin(),
-                    0.20 + 0.40 * ax + 0.10 * (ax * 5.2 - t * 0.55).sin()
-                        - 0.085
-                        + 0.025 * (ax * 9.0 + t * 0.8).sin(),
-                )
-            };
-            aur_y0.push(y0);
-            aur_y1.push(y1);
-            aur_y2.push(y2);
-            let g = smoothstep(0.05, 0.95, ax);
-            aur_col.push([
-                a0[0] + (a1[0] - a0[0]) * g,
-                a0[1] + (a1[1] - a0[1]) * g,
-                a0[2] + (a1[2] - a0[2]) * g,
-            ]);
-            aur_ray.push(0.86 + 0.14 * (ax * 22.0 - t * 1.05).sin());
-        }
-    }
+    let _ = wide_bar;
     let sheen_k = if style == GlassStyle::Mist {
         (0.30 + 0.70 * mat).min(1.0)
     } else {
         mat
     };
-    let aur_lift = 0.50 + 0.10 * spec.hover;
 
     for py in y0..=y1 {
         let fy = py as f32 + 0.5;
@@ -528,56 +477,6 @@ pub fn paint_glass(pix: &mut Pixmap, spec: &GlassSpec) {
                 if mix > 0.0 {
                     col = mix3(col, ac, mix.clamp(0.0, 1.0));
                 }
-            }
-
-            // ---- aurora: flowing ribbons of accent light ----------------------
-            // Three soft bands (a broad main ribbon, a thinner echo below it
-            // and a bright filament riding the main ridge) drift slowly across
-            // the glass. Their colour runs from accent.from on the left to
-            // accent.to on the right, and they are screen-blended on dark
-            // glass so they glow instead of muddying the backdrop.
-            if style == GlassStyle::Aurora {
-                let xi = (px - x0) as usize;
-                let c0 = aur_col[xi];
-                let band = |dist: f32, w: f32| -> f32 {
-                    let u = dist / w;
-                    if u < 1.0 {
-                        let k = 1.0 - u * u;
-                        k * k
-                    } else {
-                        0.0
-                    }
-                };
-                let f0 = band((ay - aur_y0[xi]).abs(), 0.20);
-                let f1 = band((ay - aur_y1[xi]).abs(), 0.105);
-                let f2 = band((ay - aur_y2[xi]).abs(), 0.034);
-                let lift = aur_lift * aur_ray[xi];
-                let k0 = f0 * lift * 1.12;
-                let k1 = f1 * lift * 0.70;
-                let k2 = f2 * lift * 0.85;
-                let c1 = [
-                    c0[0] + (1.0 - c0[0]) * 0.24,
-                    c0[1] + (1.0 - c0[1]) * 0.24,
-                    c0[2] + (1.0 - c0[2]) * 0.24,
-                ];
-                let c2 = [
-                    c0[0] + (1.0 - c0[0]) * 0.64,
-                    c0[1] + (1.0 - c0[1]) * 0.64,
-                    c0[2] + (1.0 - c0[2]) * 0.64,
-                ];
-                let old = col;
-                let mut nc = [0.0f32; 3];
-                for ch in 0..3 {
-                    let mut v = old[ch];
-                    for (c, k) in [(c0[ch], k0), (c1[ch], k1), (c2[ch], k2)] {
-                        let kk = k.clamp(0.0, 1.0);
-                        let normal = v + (c - v) * kk;
-                        let screen = 1.0 - (1.0 - v) * (1.0 - (c * kk).clamp(0.0, 1.0));
-                        v = normal + (screen - normal) * dark;
-                    }
-                    nc[ch] = v.clamp(0.0, 1.0);
-                }
-                col = nc;
             }
 
             // ---- mist haze: a soft fog gradient, no refraction involved
@@ -974,30 +873,6 @@ mod tests {
             }
         }
         assert!(max_d > 16, "crystal rim should refract (max Δ {max_d})");
-    }
-
-    #[test]
-    fn aurora_adds_an_accent_beam() {
-        let (w, h) = (220usize, 140usize);
-        let mut plane = checker_plane(w, h);
-        // flat mid-grey backdrop so any colour difference comes from the style
-        plane.px.fill(0x808080);
-        let blur = plane.px.clone();
-        let pal = Palette::light();
-        let mut crystal = Pixmap::new(w as u32, h as u32).unwrap();
-        let mut aurora = Pixmap::new(w as u32, h as u32).unwrap();
-        paint_glass(&mut crystal, &make_spec(&plane, &blur, &pal, GlassStyle::Crystal, 1.0));
-        paint_glass(&mut aurora, &make_spec(&plane, &blur, &pal, GlassStyle::Aurora, 1.0));
-        // Somewhere along the curtain the accent must show up clearly.
-        let mut max_blue = 0i32;
-        for x in 34..186 {
-            for y in 34..106 {
-                let c = crystal.pixel(x, y).unwrap();
-                let a = aurora.pixel(x, y).unwrap();
-                max_blue = max_blue.max(a.blue() as i32 - c.blue() as i32);
-            }
-        }
-        assert!(max_blue > 12, "aurora should cast an accent-tinted beam (max Δb {max_blue})");
     }
 
     #[test]

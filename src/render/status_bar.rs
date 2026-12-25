@@ -106,33 +106,59 @@ pub struct TopBarData {
     /// Active progress / recent completion task indicators; empty hides the
     /// task pill. The first entry is the primary one shown in the bar.
     pub tasks: Vec<TopBarTask>,
+    // ---- status-bar items (system-tray style controls) ----
+    pub show_start: bool,
+    pub show_search: bool,
+    pub show_weather: bool,
+    pub show_task: bool,
+    pub show_system: bool,
+    pub show_wifi: bool,
+    pub wifi_text: String,
+    pub show_bluetooth: bool,
+    pub bluetooth_text: String,
+    pub show_battery: bool,
+    pub show_media: bool,
+    pub show_tray: bool,
+    pub show_notifications: bool,
+    pub unread_notifications: usize,
+    pub show_control: bool,
 }
 
 /// Which block of the bar was hit (or is hovered).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopBarHit {
     None,
+    Start,
+    Search,
     Weather,
     Task,
     Clock,
     System,
+    Wifi,
+    Bluetooth,
     Battery,
     Media,
     Tray,
+    Notifications,
     Control,
 }
 
-/// Logical hit rectangles `[x, y, w, h]` of the six blocks. A hidden block
+/// Logical hit rectangles `[x, y, w, h]` of the blocks. A hidden block
 /// (no data, omitted for space, or bar too narrow) has `w == 0`.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct TopBarLayout {
+    pub start: [f32; 4],
+    pub search: [f32; 4],
     pub weather: [f32; 4],
     pub task: [f32; 4],
     pub clock: [f32; 4],
     pub system: [f32; 4],
+    pub wifi: [f32; 4],
+    pub bluetooth: [f32; 4],
     pub battery: [f32; 4],
     pub media: [f32; 4],
     pub tray: [f32; 4],
+    pub notifications: [f32; 4],
     pub control: [f32; 4],
 }
 
@@ -216,11 +242,26 @@ struct Plan {
     clock_sub: String,
     clock_sub_w: f32,
     system_segs: Vec<Seg>,
+    wifi: Option<ChipContent>,
+    bluetooth: Option<ChipContent>,
     battery: ChipContent,
     media: ChipContent,
     task: Option<ChipContent>,
     task_percent: Option<u32>,
     task_done: bool,
+    notify_count: usize,
+}
+
+/// Optional extra status-bar controls passed into the layout attempt.
+#[derive(Clone, Copy)]
+struct ExtraBlocks<'a> {
+    start: bool,
+    search: bool,
+    wifi: Option<&'a ChipContent>,
+    bluetooth: Option<&'a ChipContent>,
+    notify: Option<usize>,
+    tray: bool,
+    control: bool,
 }
 
 fn pct_round(v: f32) -> i32 {
@@ -449,6 +490,7 @@ fn build_plan(
     system: &[Seg],
     battery: Option<&ChipContent>,
     media: Option<&ChipContent>,
+    extra: &ExtraBlocks<'_>,
     need: ClockNeed,
     text: &mut TextSystem,
 ) -> Option<Plan> {
@@ -457,26 +499,62 @@ fn build_plan(
     }
     let weather_w = weather.map(|(c, _)| c.chip_w()).unwrap_or(0.0);
     let task_w = task.map(|(c, _, _)| c.chip_w()).unwrap_or(0.0);
-    let task_gap = if weather_w > 0.0 && task_w > 0.0 {
-        CHIP_GAP
-    } else {
-        0.0
-    };
-    let left_w = weather_w + task_gap + task_w;
-    let system_w = system_chip_w(system);
-    let battery_w = battery.map(|c| c.chip_w()).unwrap_or(0.0);
-    let media_w = media.map(|c| c.chip_w()).unwrap_or(0.0);
-    // The Control button is permanent: shown at every width that can hold it.
-    let control_w = if width >= CONTROL_MIN_WIDTH {
+    let start_w = if extra.start && width >= 240.0 {
         CONTROL_W
     } else {
         0.0
     };
-    let tray_w = if width >= 320.0 { TRAY_W } else { 0.0 };
+    let search_w = if extra.search && width >= 260.0 {
+        CONTROL_W
+    } else {
+        0.0
+    };
+    let mut left_w = 0.0f32;
+    let mut left_count = 0usize;
+    for w in [start_w, search_w, weather_w, task_w] {
+        if w > 0.0 {
+            left_w += w;
+            left_count += 1;
+        }
+    }
+    if left_count > 1 {
+        left_w += CHIP_GAP * (left_count - 1) as f32;
+    }
+
+    let system_w = system_chip_w(system);
+    let wifi_w = extra.wifi.map(|c| c.chip_w()).unwrap_or(0.0);
+    let bluetooth_w = extra.bluetooth.map(|c| c.chip_w()).unwrap_or(0.0);
+    let battery_w = battery.map(|c| c.chip_w()).unwrap_or(0.0);
+    let media_w = media.map(|c| c.chip_w()).unwrap_or(0.0);
+    // The Control button is permanent: shown at every width that can hold it.
+    let control_w = if extra.control && width >= CONTROL_MIN_WIDTH {
+        CONTROL_W
+    } else {
+        0.0
+    };
+    let tray_w = if extra.tray && width >= 320.0 {
+        TRAY_W
+    } else {
+        0.0
+    };
+    let notify_w = if extra.notify.is_some() && width >= 300.0 {
+        TRAY_W
+    } else {
+        0.0
+    };
 
     let mut right_w = 0.0f32;
     let mut right_count = 0usize;
-    for w in [control_w, tray_w, system_w, battery_w, media_w] {
+    for w in [
+        control_w,
+        notify_w,
+        tray_w,
+        media_w,
+        battery_w,
+        bluetooth_w,
+        wifi_w,
+        system_w,
+    ] {
         if w > 0.0 {
             right_w += w;
             right_count += 1;
@@ -498,49 +576,60 @@ fn build_plan(
     let clock_x = (width - clock.width) * 0.5;
     let clock_rect = [clock_x, CHIP_Y, clock.width, CHIP_H];
 
+    let mut lx = EDGE_PAD;
+    let start_rect = if start_w > 0.0 {
+        let r = [lx, CHIP_Y, start_w, CHIP_H];
+        lx += start_w + CHIP_GAP;
+        r
+    } else {
+        hidden_rect()
+    };
+    let search_rect = if search_w > 0.0 {
+        let r = [lx, CHIP_Y, search_w, CHIP_H];
+        lx += search_w + CHIP_GAP;
+        r
+    } else {
+        hidden_rect()
+    };
     let weather_rect = if weather.is_some() && weather_w > 0.0 {
-        [EDGE_PAD, CHIP_Y, weather_w, CHIP_H]
+        let r = [lx, CHIP_Y, weather_w, CHIP_H];
+        lx += weather_w + CHIP_GAP;
+        r
     } else {
         hidden_rect()
     };
     let task_rect = if task.is_some() && task_w > 0.0 {
-        [
-            weather_rect[0] + weather_rect[2] + task_gap,
-            CHIP_Y,
-            task_w,
-            CHIP_H,
-        ]
+        [lx, CHIP_Y, task_w, CHIP_H]
     } else {
         hidden_rect()
     };
 
     // Right group is laid out right to left: Control (rightmost), then the
-    // tray overflow button, media, battery, system.
+    // notification bell, tray overflow button, media, battery, Bluetooth,
+    // Wi-Fi and the system occupancy chip.
     let mut control_rect = hidden_rect();
+    let mut notify_rect = hidden_rect();
     let mut tray_rect = hidden_rect();
     let mut media_rect = hidden_rect();
     let mut battery_rect = hidden_rect();
+    let mut bluetooth_rect = hidden_rect();
+    let mut wifi_rect = hidden_rect();
     let mut system_rect = hidden_rect();
     let mut cursor = width - EDGE_PAD;
-    if control_w > 0.0 {
-        control_rect = [cursor - control_w, CHIP_Y, control_w, CHIP_H];
-        cursor -= control_w + CHIP_GAP;
-    }
-    if tray_w > 0.0 {
-        tray_rect = [cursor - tray_w, CHIP_Y, tray_w, CHIP_H];
-        cursor -= tray_w + CHIP_GAP;
-    }
-    if media_w > 0.0 {
-        media_rect = [cursor - media_w, CHIP_Y, media_w, CHIP_H];
-        cursor -= media_w + CHIP_GAP;
-    }
-    if battery_w > 0.0 {
-        battery_rect = [cursor - battery_w, CHIP_Y, battery_w, CHIP_H];
-        cursor -= battery_w + CHIP_GAP;
-    }
-    if system_w > 0.0 {
-        system_rect = [cursor - system_w, CHIP_Y, system_w, CHIP_H];
-    }
+    let mut place = |w: f32, slot: &mut [f32; 4]| {
+        if w > 0.0 {
+            *slot = [cursor - w, CHIP_Y, w, CHIP_H];
+            cursor -= w + CHIP_GAP;
+        }
+    };
+    place(control_w, &mut control_rect);
+    place(notify_w, &mut notify_rect);
+    place(tray_w, &mut tray_rect);
+    place(media_w, &mut media_rect);
+    place(battery_w, &mut battery_rect);
+    place(bluetooth_w, &mut bluetooth_rect);
+    place(wifi_w, &mut wifi_rect);
+    place(system_w, &mut system_rect);
 
     let weather_content = match weather {
         Some((c, _)) => c.clone(),
@@ -569,13 +658,18 @@ fn build_plan(
 
     Some(Plan {
         lay: TopBarLayout {
+            start: start_rect,
+            search: search_rect,
             weather: weather_rect,
             task: task_rect,
             clock: clock_rect,
             system: system_rect,
+            wifi: wifi_rect,
+            bluetooth: bluetooth_rect,
             battery: battery_rect,
             media: media_rect,
             tray: tray_rect,
+            notifications: notify_rect,
             control: control_rect,
         },
         weather: weather_content,
@@ -589,6 +683,14 @@ fn build_plan(
         } else {
             Vec::new()
         },
+        wifi: extra
+            .wifi
+            .filter(|_| wifi_rect[2] > 0.0)
+            .cloned(),
+        bluetooth: extra
+            .bluetooth
+            .filter(|_| bluetooth_rect[2] > 0.0)
+            .cloned(),
         battery: battery_content,
         media: media_content,
         task: if task_rect[2] > 0.0 {
@@ -598,6 +700,11 @@ fn build_plan(
         },
         task_percent: task.and_then(|(_, p, _)| p),
         task_done: task.map(|(_, _, d)| d).unwrap_or(false),
+        notify_count: if notify_rect[2] > 0.0 {
+            extra.notify.unwrap_or(0)
+        } else {
+            0
+        },
     })
 }
 
@@ -615,6 +722,8 @@ fn hidden_plan() -> Plan {
         clock_sub: String::new(),
         clock_sub_w: 0.0,
         system_segs: Vec::new(),
+        wifi: None,
+        bluetooth: None,
         battery: ChipContent {
             icon: UiIcon::BatteryFull,
             text: String::new(),
@@ -628,6 +737,7 @@ fn hidden_plan() -> Plan {
         task: None,
         task_percent: None,
         task_done: false,
+        notify_count: 0,
     }
 }
 
@@ -682,8 +792,8 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
             text_w: w,
         });
     }
-    // Degraded system chip: CPU alone when present, else the memory line.
-    let sys_cpu: Vec<Seg> = sys_full.first().cloned().into_iter().collect();
+    // Degraded system chip: CPU alone when present, else the memory line
+    // (built after the `show_system` visibility gate below).
 
     // ---- battery content (None hides the block entirely)
     let battery = data.battery_pct.map(|raw| {
@@ -731,7 +841,7 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
             text_w: tw,
         }
     });
-    let task_tuple: Option<(&ChipContent, Option<u32>, bool)> =
+    let task_tuple_raw: Option<(&ChipContent, Option<u32>, bool)> =
         primary_task.zip(task_chip.as_ref()).map(|(t, chip)| {
             (
                 chip,
@@ -740,49 +850,170 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
             )
         });
 
+    // ---- Wi-Fi / Bluetooth status chips
+    let wifi_chip = if data.show_wifi {
+        let raw = data.wifi_text.trim();
+        let mut label = if raw.is_empty() {
+            "Wi-Fi".to_string()
+        } else {
+            raw.to_string()
+        };
+        let max_w = 112.0f32;
+        let mut tw = measure(text, &label, FontId::Regular, CHIP_PX);
+        if tw > max_w {
+            label = ellipsize(text, &label, FontId::Regular, CHIP_PX, max_w);
+            tw = measure(text, &label, FontId::Regular, CHIP_PX);
+        }
+        Some(ChipContent {
+            icon: UiIcon::Wifi,
+            text: label,
+            text_w: tw,
+        })
+    } else {
+        None
+    };
+    let bluetooth_chip = if data.show_bluetooth {
+        let raw = data.bluetooth_text.trim();
+        let max_w = 64.0f32;
+        let mut label = raw.to_string();
+        let mut tw = measure(text, &label, FontId::Regular, CHIP_PX);
+        if tw > max_w {
+            label = ellipsize(text, &label, FontId::Regular, CHIP_PX, max_w);
+            tw = measure(text, &label, FontId::Regular, CHIP_PX);
+        }
+        Some(ChipContent {
+            icon: UiIcon::Bluetooth,
+            text: label,
+            text_w: tw,
+        })
+    } else {
+        None
+    };
+
+    let weather_opt = if data.show_weather {
+        Some((&weather_full, weather_placeholder))
+    } else {
+        None
+    };
+    let task_opt = if data.show_task { task_tuple_raw } else { None };
+    let sys_full: Vec<Seg> = if data.show_system {
+        sys_full
+    } else {
+        Vec::new()
+    };
+    let sys_cpu: Vec<Seg> = sys_full.first().cloned().into_iter().collect();
+    let battery_opt = if data.show_battery {
+        battery.as_ref()
+    } else {
+        None
+    };
+    let media_opt = if data.show_media {
+        Some(&media)
+    } else {
+        None
+    };
+
+    let ex_full = ExtraBlocks {
+        start: data.show_start,
+        search: data.show_search,
+        wifi: wifi_chip.as_ref(),
+        bluetooth: bluetooth_chip.as_ref(),
+        notify: if data.show_notifications {
+            Some(data.unread_notifications)
+        } else {
+            None
+        },
+        tray: data.show_tray,
+        control: data.show_control,
+    };
+    let ex_no_bt = ExtraBlocks {
+        bluetooth: None,
+        ..ex_full
+    };
+    let ex_no_wifi = ExtraBlocks {
+        wifi: None,
+        ..ex_no_bt
+    };
+    let ex_no_start = ExtraBlocks {
+        start: false,
+        ..ex_no_wifi
+    };
+    let ex_no_search = ExtraBlocks {
+        search: false,
+        ..ex_no_start
+    };
+    let ex_no_notify = ExtraBlocks {
+        notify: None,
+        ..ex_no_search
+    };
+    let ex_min = ExtraBlocks {
+        start: false,
+        search: false,
+        wifi: None,
+        bluetooth: None,
+        notify: None,
+        tray: ex_full.tray,
+        control: ex_full.control,
+    };
+    let levels = [
+        &ex_full,
+        &ex_no_bt,
+        &ex_no_wifi,
+        &ex_no_start,
+        &ex_no_search,
+        &ex_no_notify,
+        &ex_min,
+    ];
+
     // 0. Everything at full size (clock keeps its sub line when available).
-    if let Some(p) = build_plan(
-        width,
-        time_raw,
-        date_raw,
-        lunar_raw,
-        Some((&weather_full, weather_placeholder)),
-        task_tuple,
-        &sys_full,
-        battery.as_ref(),
-        Some(&media),
-        ClockNeed::Sub,
-        text,
-    ) {
-        return p;
+    for ex in levels {
+        if let Some(p) = build_plan(
+            width,
+            time_raw,
+            date_raw,
+            lunar_raw,
+            weather_opt,
+            task_opt,
+            &sys_full,
+            battery_opt,
+            media_opt,
+            ex,
+            ClockNeed::Sub,
+            text,
+        ) {
+            return p;
+        }
     }
 
     // 1. Drop media first.
-    if let Some(p) = build_plan(
-        width,
-        time_raw,
-        date_raw,
-        lunar_raw,
-        Some((&weather_full, weather_placeholder)),
-        task_tuple,
-        &sys_full,
-        battery.as_ref(),
-        None,
-        ClockNeed::Sub,
-        text,
-    ) {
-        return p;
+    for ex in levels {
+        if let Some(p) = build_plan(
+            width,
+            time_raw,
+            date_raw,
+            lunar_raw,
+            weather_opt,
+            task_opt,
+            &sys_full,
+            battery_opt,
+            None,
+            ex,
+            ClockNeed::Sub,
+            text,
+        ) {
+            return p;
+        }
     }
 
     // 2. Shorten the weather text progressively (ellipsis), still keeping
     //    the full system and battery pills.
     let half_limit = (width * 0.5 - EDGE_PAD - SIDE_GAP).max(0.0);
-    let task_reserve = task_tuple
+    let task_reserve = task_opt
         .map(|(c, _, _)| c.chip_w() + CHIP_GAP)
         .unwrap_or(0.0);
     let max_text_by_half =
         (half_limit - task_reserve - (CHIP_PAD * 2.0 + CHIP_ICON + ICON_GAP)).max(0.0);
-    if !weather_full.text.is_empty() {
+    if data.show_weather && !weather_full.text.is_empty() {
         for frac in WEATHER_SHORT_FRACTIONS {
             let lim = (weather_full.text_w * frac).min(max_text_by_half);
             if lim < MIN_WEATHER_TEXT_W || lim >= weather_full.text_w - 0.5 {
@@ -807,10 +1038,11 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
                 date_raw,
                 lunar_raw,
                 Some((&weather_short, weather_placeholder)),
-                task_tuple,
+                task_opt,
                 &sys_full,
-                battery.as_ref(),
+                battery_opt,
                 None,
+                &ex_min,
                 ClockNeed::Sub,
                 text,
             ) {
@@ -825,16 +1057,22 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
         text: String::new(),
         text_w: 0.0,
     };
+    let weather_icon_opt = if data.show_weather {
+        Some((&weather_icon_only, weather_placeholder))
+    } else {
+        None
+    };
     if let Some(p) = build_plan(
         width,
         time_raw,
         date_raw,
         lunar_raw,
-        Some((&weather_icon_only, weather_placeholder)),
-        task_tuple,
+        weather_icon_opt,
+        task_opt,
         &sys_full,
-        battery.as_ref(),
+        battery_opt,
         None,
+        &ex_min,
         ClockNeed::Sub,
         text,
     ) {
@@ -849,11 +1087,12 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
             time_raw,
             date_raw,
             lunar_raw,
-            Some((&weather_icon_only, weather_placeholder)),
-            task_tuple,
+            weather_icon_opt,
+            task_opt,
             &sys_cpu,
-            battery.as_ref(),
+            battery_opt,
             None,
+            &ex_min,
             ClockNeed::Sub,
             text,
         ) {
@@ -863,16 +1102,22 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
 
     // 5. Drop the system chip entirely; the clock may now fall back to the
     //    time alone, but it never gets truncated yet.
+    let weather_off = if data.show_weather {
+        Some((&weather_icon_only, weather_placeholder))
+    } else {
+        None
+    };
     if let Some(p) = build_plan(
         width,
         time_raw,
         date_raw,
         lunar_raw,
-        Some((&weather_icon_only, weather_placeholder)),
-        task_tuple,
+        weather_off,
+        task_opt,
         &[],
-        battery.as_ref(),
+        battery_opt,
         None,
+        &ex_min,
         ClockNeed::FullTime,
         text,
     ) {
@@ -886,10 +1131,11 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
         date_raw,
         lunar_raw,
         None,
-        task_tuple,
+        task_opt,
         &[],
-        battery.as_ref(),
+        battery_opt,
         None,
+        &ex_min,
         ClockNeed::FullTime,
         text,
     ) {
@@ -905,8 +1151,9 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
         None,
         None,
         &[],
-        battery.as_ref(),
+        battery_opt,
         None,
+        &ex_min,
         ClockNeed::FullTime,
         text,
     ) {
@@ -924,6 +1171,7 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
         &[],
         None,
         None,
+        &ex_min,
         ClockNeed::FullTime,
         text,
     ) {
@@ -941,6 +1189,7 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
         &[],
         None,
         None,
+        &ex_min,
         ClockNeed::Any,
         text,
     ) {
@@ -971,7 +1220,11 @@ pub fn hit_test(
     let inside = |r: [f32; 4]| {
         r[2] > 0.0 && lx >= r[0] && lx < r[0] + r[2] && ly >= r[1] && ly < r[1] + r[3]
     };
-    if inside(lay.weather) {
+    if inside(lay.start) {
+        TopBarHit::Start
+    } else if inside(lay.search) {
+        TopBarHit::Search
+    } else if inside(lay.weather) {
         TopBarHit::Weather
     } else if inside(lay.task) {
         TopBarHit::Task
@@ -979,12 +1232,18 @@ pub fn hit_test(
         TopBarHit::Clock
     } else if inside(lay.system) {
         TopBarHit::System
+    } else if inside(lay.wifi) {
+        TopBarHit::Wifi
+    } else if inside(lay.bluetooth) {
+        TopBarHit::Bluetooth
     } else if inside(lay.battery) {
         TopBarHit::Battery
     } else if inside(lay.media) {
         TopBarHit::Media
     } else if inside(lay.tray) {
         TopBarHit::Tray
+    } else if inside(lay.notifications) {
+        TopBarHit::Notifications
     } else if inside(lay.control) {
         TopBarHit::Control
     } else {
@@ -1101,6 +1360,20 @@ fn paint_bar_contents(
     let xf = Transform::from_row(s, 0.0, 0.0, s, 0.0, 0.0);
     let plan = plan(data, width, text);
 
+    paint_start(
+        pix,
+        &plan,
+        theme,
+        xf,
+        hover == Some(TopBarHit::Start),
+    );
+    paint_search(
+        pix,
+        &plan,
+        theme,
+        xf,
+        hover == Some(TopBarHit::Search),
+    );
     paint_weather(
         pix,
         &plan,
@@ -1137,6 +1410,24 @@ fn paint_bar_contents(
         xf,
         hover == Some(TopBarHit::System),
     );
+    paint_wifi(
+        pix,
+        &plan,
+        theme,
+        text,
+        s,
+        xf,
+        hover == Some(TopBarHit::Wifi),
+    );
+    paint_bluetooth(
+        pix,
+        &plan,
+        theme,
+        text,
+        s,
+        xf,
+        hover == Some(TopBarHit::Bluetooth),
+    );
     paint_battery(
         pix,
         &plan,
@@ -1161,6 +1452,15 @@ fn paint_bar_contents(
         theme,
         xf,
         hover == Some(TopBarHit::Tray),
+    );
+    paint_notifications(
+        pix,
+        &plan,
+        theme,
+        text,
+        s,
+        xf,
+        hover == Some(TopBarHit::Notifications),
     );
     paint_control(
         pix,
@@ -1458,6 +1758,142 @@ fn draw_chip(
         pal.ink.with_a(0.93)
     };
     text.draw_fade(pix, &chip.text, tx * s, base, FontId::Regular, px, col, 1.0);
+}
+
+fn paint_start(pix: &mut Pixmap, plan: &Plan, theme: &Theme, xf: Transform, hot: bool) {
+    let r = plan.lay.start;
+    if r[2] <= 0.5 {
+        return;
+    }
+    paint_chip_bg(pix, r, theme, xf, hot, false);
+    let cx = r[0] + r[2] * 0.5;
+    let cy = r[1] + r[3] * 0.5;
+    // Windows Start mark: four rounded blue panes.
+    let size = 6.2f32;
+    let gap = 1.3f32;
+    let x0 = cx - size - gap * 0.5;
+    let y0 = cy - size - gap * 0.5;
+    let bright = Rgba::hex(0x4DB2FF, 1.0);
+    let deep = Rgba::hex(0x1678E6, 1.0);
+    fill_rrect(pix, x0, y0, size, size, 1.3, &solid_paint(bright), xf);
+    fill_rrect(pix, x0 + size + gap, y0, size, size, 1.3, &solid_paint(bright), xf);
+    fill_rrect(pix, x0, y0 + size + gap, size, size, 1.3, &solid_paint(deep), xf);
+    fill_rrect(
+        pix,
+        x0 + size + gap,
+        y0 + size + gap,
+        size,
+        size,
+        1.3,
+        &solid_paint(deep),
+        xf,
+    );
+}
+
+fn paint_search(pix: &mut Pixmap, plan: &Plan, theme: &Theme, xf: Transform, hot: bool) {
+    let r = plan.lay.search;
+    if r[2] <= 0.5 {
+        return;
+    }
+    paint_chip_bg(pix, r, theme, xf, hot, false);
+    let pal = &theme.pal;
+    let icon_col = if hot {
+        theme.accent.solid
+    } else {
+        pal.ink2.lerp(pal.ink, 0.25).with_a(0.92)
+    };
+    let cx = r[0] + r[2] * 0.5;
+    let cy = r[1] + r[3] * 0.5;
+    ui_icons::draw(pix, UiIcon::Search, cx, cy, CHIP_ICON, icon_col, xf);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_wifi(
+    pix: &mut Pixmap,
+    plan: &Plan,
+    theme: &Theme,
+    text: &mut TextSystem,
+    s: f32,
+    xf: Transform,
+    hot: bool,
+) {
+    let r = plan.lay.wifi;
+    if r[2] <= 0.5 {
+        return;
+    }
+    let Some(chip) = plan.wifi.as_ref() else {
+        return;
+    };
+    paint_chip_bg(pix, r, theme, xf, hot, false);
+    draw_chip(pix, r, chip, theme, text, s, xf, hot, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_bluetooth(
+    pix: &mut Pixmap,
+    plan: &Plan,
+    theme: &Theme,
+    text: &mut TextSystem,
+    s: f32,
+    xf: Transform,
+    hot: bool,
+) {
+    let r = plan.lay.bluetooth;
+    if r[2] <= 0.5 {
+        return;
+    }
+    let Some(chip) = plan.bluetooth.as_ref() else {
+        return;
+    };
+    paint_chip_bg(pix, r, theme, xf, hot, false);
+    draw_chip(pix, r, chip, theme, text, s, xf, hot, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_notifications(
+    pix: &mut Pixmap,
+    plan: &Plan,
+    theme: &Theme,
+    text: &mut TextSystem,
+    s: f32,
+    xf: Transform,
+    hot: bool,
+) {
+    let r = plan.lay.notifications;
+    if r[2] <= 0.5 {
+        return;
+    }
+    paint_chip_bg(pix, r, theme, xf, hot, false);
+    let pal = &theme.pal;
+    let icon_col = if hot {
+        theme.accent.solid
+    } else {
+        pal.ink2.lerp(pal.ink, 0.25).with_a(0.92)
+    };
+    let cx = r[0] + r[2] * 0.5;
+    let cy = r[1] + r[3] * 0.5;
+    ui_icons::draw(pix, UiIcon::Bell, cx, cy, CHIP_ICON, icon_col, xf);
+    if plan.notify_count > 0 {
+        let label = if plan.notify_count > 99 {
+            "99+".to_string()
+        } else {
+            plan.notify_count.to_string()
+        };
+        let ac = theme.accent.solid;
+        let luma = 0.299 * ac.r + 0.587 * ac.g + 0.114 * ac.b;
+        let txt_col = if luma > 0.62 {
+            Rgba::hex(0x08211B, 1.0)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 1.0)
+        };
+        let bx = r[0] + r[2] - 7.5;
+        let by = r[1] + 8.0;
+        fill_circle(pix, bx, by, 6.4, &solid_paint(ac), xf);
+        let px = 8.2 * s;
+        let tw = text.width(&label, FontId::Bold, px);
+        let base = text.baseline_center(FontId::Bold, px, by * s);
+        text.draw_fade(pix, &label, bx * s - tw * 0.5, base, FontId::Bold, px, txt_col, 1.0);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1769,8 +2205,19 @@ mod tests {
         ThemeAnim::new(&s, dark).theme.clone()
     }
 
+    fn legacy_flags(mut d: TopBarData) -> TopBarData {
+        d.show_weather = true;
+        d.show_task = true;
+        d.show_system = true;
+        d.show_battery = true;
+        d.show_media = true;
+        d.show_tray = true;
+        d.show_control = true;
+        d
+    }
+
     fn zh_data() -> TopBarData {
-        TopBarData {
+        legacy_flags(TopBarData {
             time: "14:32".into(),
             date: "12月21日 周日".into(),
             lunar: "冬月初二".into(),
@@ -1784,11 +2231,12 @@ mod tests {
             media: "晴天 - 周杰伦".into(),
             english: false,
             tasks: Vec::new(),
-        }
+            ..Default::default()
+        })
     }
 
     fn en_data() -> TopBarData {
-        TopBarData {
+        legacy_flags(TopBarData {
             time: "14:32".into(),
             date: "Dec 21 Sun".into(),
             lunar: String::new(),
@@ -1802,7 +2250,8 @@ mod tests {
             media: "Sunny Day - Jay".into(),
             english: true,
             tasks: Vec::new(),
-        }
+            ..Default::default()
+        })
     }
 
     const WIDTHS: [f32; 3] = [800.0, 1200.0, 1700.0];
@@ -1926,6 +2375,7 @@ mod tests {
             media: "很长的歌曲标题".repeat(20),
             english: false,
             tasks: Vec::new(),
+            ..zh_data()
         };
         let no_battery = TopBarData {
             battery_pct: None,
@@ -2081,7 +2531,7 @@ mod tests {
     fn control_button_is_rightmost_inside_bar_and_hit_test_agrees() {
         let _guard = crate::sys::HEAVY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut ts = TextSystem::new();
-        let cases = [zh_data(), en_data(), TopBarData::default()];
+        let cases = [zh_data(), en_data(), legacy_flags(TopBarData::default())];
         for data in &cases {
             for width in [1700.0, 1200.0, 800.0, 480.0, 360.0] {
                 let l = layout(data, width, &mut ts);
@@ -2303,12 +2753,12 @@ mod tests {
     #[test]
     fn defaults_use_english_chinese_fallbacks_and_stay_clickable() {
         let _guard = crate::sys::HEAVY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let zh = TopBarData::default();
+        let zh = legacy_flags(TopBarData::default());
         assert_eq!(fallback_media(&zh), "未播放");
-        let en = TopBarData {
+        let en = legacy_flags(TopBarData {
             english: true,
             ..Default::default()
-        };
+        });
         assert_eq!(fallback_media(&en), "Not playing");
         let custom = TopBarData {
             media: "  歌 - 手  ".into(),
@@ -2588,6 +3038,7 @@ mod tests {
             media: "超长的歌曲标题".repeat(30),
             english: false,
             tasks: Vec::new(),
+            ..zh_data()
         };
         for width in [1700.0, 1200.0, 800.0, 480.0, 360.0] {
             let l = layout(&long, width, &mut ts);
@@ -2734,5 +3185,74 @@ mod tests {
         // In a very narrow bar the task pill drops gracefully before the clock.
         let narrow = layout(&data, 260.0, &mut ts);
         assert_eq!(narrow.task[2], 0.0);
+    }
+
+    #[test]
+    fn tray_items_show_hit_paint_and_can_be_hidden() {
+        let _guard = crate::sys::HEAVY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ts = TextSystem::new();
+        let mut d = zh_data();
+        d.show_start = true;
+        d.show_search = true;
+        d.show_wifi = true;
+        d.wifi_text = "1703-5G".into();
+        d.show_bluetooth = true;
+        d.bluetooth_text = "已开".into();
+        d.show_notifications = true;
+        d.unread_notifications = 3;
+        let width = 1700.0;
+        let l = layout(&d, width, &mut ts);
+        let items = [
+            ("start", l.start, TopBarHit::Start),
+            ("search", l.search, TopBarHit::Search),
+            ("wifi", l.wifi, TopBarHit::Wifi),
+            ("bluetooth", l.bluetooth, TopBarHit::Bluetooth),
+            ("notifications", l.notifications, TopBarHit::Notifications),
+        ];
+        for (name, r, hit) in items {
+            assert!(r[2] > 0.0 && r[3] > 0.0, "{name} should be visible: {r:?}");
+            let cx = r[0] + r[2] * 0.5;
+            let cy = r[1] + r[3] * 0.5;
+            assert_eq!(hit_test(&d, width, cx, cy, &mut ts), hit, "{name} hit");
+        }
+        let all = [
+            l.start, l.search, l.weather, l.task, l.clock, l.system, l.wifi, l.bluetooth,
+            l.battery, l.media, l.tray, l.notifications, l.control,
+        ];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                if all[i][2] > 0.0 && all[j][2] > 0.0 {
+                    assert!(!overlaps(all[i], all[j]), "blocks {i} and {j} overlap");
+                }
+            }
+        }
+        let th = theme(true);
+        for hover in [
+            TopBarHit::Start,
+            TopBarHit::Search,
+            TopBarHit::Wifi,
+            TopBarHit::Bluetooth,
+            TopBarHit::Notifications,
+        ] {
+            let pix = render(&d, &th, width, 1.0, Some(hover), &mut ts);
+            assert!(opaque_count(&pix) > 1000);
+        }
+        // Narrow bar never overlaps and keeps its clock centred.
+        for w in [1200.0, 900.0, 700.0, 480.0] {
+            let ln = layout(&d, w, &mut ts);
+            assert_clean_layout(&ln, w, "tray_items_narrow");
+        }
+        // Each item can be switched off independently.
+        d.show_start = false;
+        d.show_search = false;
+        d.show_wifi = false;
+        d.show_bluetooth = false;
+        d.show_notifications = false;
+        let l2 = layout(&d, width, &mut ts);
+        assert_eq!(l2.start[2], 0.0);
+        assert_eq!(l2.search[2], 0.0);
+        assert_eq!(l2.wifi[2], 0.0);
+        assert_eq!(l2.bluetooth[2], 0.0);
+        assert_eq!(l2.notifications[2], 0.0);
     }
 }

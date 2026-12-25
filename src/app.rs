@@ -31,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::anim::Spring;
 use crate::config::{
     config_path, Accent, DockItemCfg, GlassStyle, Settings, SizePreset, ThemeMode, TopBarFullscreenMode,
-    TopBarMode,
+    TopBarMode, TopBarTrigger,
     DOCK_DISPLAY_MAX, DOCK_MAX, DOCK_WIDGET_COUNT,
 };
 use crate::gfx::brand::BrandMark;
@@ -61,7 +61,7 @@ use crate::render::dock_preview;
 use crate::render::launcher::{self, EntryRef, LauncherView};
 use crate::render::menu::{self, MenuIcon, MenuItem};
 use crate::render::status_bar::{self, TopBarData, TopBarHit};
-use crate::render::top_panels::{self, PanelData, PanelHit, PanelKind};
+use crate::render::top_panels::{self, PanelData, PanelHit, PanelKind, PanelNotice};
 use crate::render::tray_panel;
 use crate::render::window_switcher::{self, SwitcherData, SwitcherItem, SwitcherLayout};
 use crate::render::{blur_sigma, BlurCache};
@@ -142,6 +142,16 @@ struct ToastState {
     age: f32,
     dur: f32,
     vis: Spring,
+}
+
+/// One entry in the status-bar notification center (background task
+/// completion / Glass Home actions).
+#[derive(Clone, Debug)]
+struct AppNotification {
+    title: String,
+    body: String,
+    time: String,
+    read: bool,
 }
 
 /// A layered widget/console window together with its pixmaps and last surface.
@@ -461,7 +471,10 @@ struct ConsoleAnims {
     swatch_t: Spring,
     h_swatch: [Spring; 6],
     style_t: Spring,
-    h_style: [Spring; 3],
+    h_style: [Spring; console::STYLE_N],
+    status_toggle: [Spring; console::STATUS_TOGGLE_COUNT],
+    h_status_toggle: [Spring; console::STATUS_TOGGLE_COUNT],
+    trigger_t: Spring,
     slider: [Spring; console::SLIDER_COUNT],
     h_slider: [Spring; console::SLIDER_COUNT],
     dock_slider: [Spring; console::DOCK_SLIDER_COUNT],
@@ -500,6 +513,11 @@ impl ConsoleAnims {
             h_swatch: std::array::from_fn(|_| Spring::snappy(0.0)),
             style_t: Spring::snappy(s.glass.index() as f32),
             h_style: std::array::from_fn(|_| Spring::snappy(0.0)),
+            status_toggle: std::array::from_fn(|i| {
+                Spring::snappy(if console::status_toggle_bool(s, i) { 1.0 } else { 0.0 })
+            }),
+            h_status_toggle: std::array::from_fn(|_| Spring::snappy(0.0)),
+            trigger_t: Spring::snappy(s.top_bar_trigger.index() as f32),
             slider: std::array::from_fn(|i| Spring::gentle(console::slider_norm(s, i))),
             h_slider: std::array::from_fn(|_| Spring::snappy(0.0)),
             dock_slider: std::array::from_fn(|i| {
@@ -545,6 +563,9 @@ impl ConsoleAnims {
         v.extend(self.h_toggle.iter_mut());
         v.extend(self.h_swatch.iter_mut());
         v.extend(self.h_style.iter_mut());
+        v.extend(self.status_toggle.iter_mut());
+        v.extend(self.h_status_toggle.iter_mut());
+        v.push(&mut self.trigger_t);
         v.extend(self.slider.iter_mut());
         v.extend(self.h_slider.iter_mut());
         v.extend(self.dock_slider.iter_mut());
@@ -589,6 +610,11 @@ impl ConsoleAnims {
             h_swatch: std::array::from_fn(|i| self.h_swatch[i].value.clamp(0.0, 1.0)),
             style_t: self.style_t.value,
             h_style: std::array::from_fn(|i| self.h_style[i].value.clamp(0.0, 1.0)),
+            status_toggle: std::array::from_fn(|i| self.status_toggle[i].value.clamp(0.0, 1.0)),
+            h_status_toggle: std::array::from_fn(|i| {
+                self.h_status_toggle[i].value.clamp(0.0, 1.0)
+            }),
+            trigger_t: self.trigger_t.value,
             slider: std::array::from_fn(|i| self.slider[i].value),
             h_slider: std::array::from_fn(|i| self.h_slider[i].value.clamp(0.0, 1.0)),
             dock_slider: std::array::from_fn(|i| self.dock_slider[i].value),
@@ -1189,6 +1215,12 @@ pub struct App {
     status_task_done: Vec<(String, Instant)>,
     /// Which task pill is currently displayed when several are active.
     status_task_sel: usize,
+    /// When the pointer entered the trigger hot zone (dwell timer for corner reveals).
+    status_hot_at: Option<Instant>,
+    /// Notification center entries (newest last) shown from the bell button.
+    notifications: Vec<AppNotification>,
+    /// Background Wi-Fi / Bluetooth status poller.
+    netinfo: crate::sys::netinfo::NetInfo,
     status_cursor: (i32, i32),
     status_width_logical: f32,
     /// 0 = top bar visible, 1 = slid away (auto-hide mode).
@@ -1538,6 +1570,9 @@ impl App {
             status_task_seen: HashMap::new(),
             status_task_done: Vec::new(),
             status_task_sel: 0,
+            status_hot_at: None,
+            notifications: Vec::new(),
+            netinfo: crate::sys::netinfo::NetInfo::start(),
             status_cursor: (-1, -1),
             status_width_logical: 0.0,
             status_slide: status_slide_init,
@@ -2765,6 +2800,23 @@ impl App {
                 let on = !console::dock_toggle_bool(&self.cfg, i);
                 self.set_dock_option(i, on);
             }
+            ConsoleHit::StatusToggle(i) => {
+                let on = !console::status_toggle_bool(&self.cfg, i);
+                console::set_status_toggle(&mut self.cfg, i, on);
+                self.mark_dirty();
+                self.build_status_data();
+                self.status_dirty = true;
+                self.console_changed_refresh();
+            }
+            ConsoleHit::StatusTriggerCell(i) => {
+                let t = TopBarTrigger::ALL[i.min(TopBarTrigger::ALL.len() - 1)];
+                if self.cfg.top_bar_trigger != t {
+                    self.cfg.top_bar_trigger = t;
+                    self.status_hot_at = None;
+                    self.mark_dirty();
+                    self.console_changed_refresh();
+                }
+            }
             ConsoleHit::TopBarModeCell(i) => {
                 let m = TopBarMode::ALL[i.min(TopBarMode::ALL.len() - 1)];
                 self.set_top_bar_mode(m);
@@ -3757,16 +3809,6 @@ impl App {
         } else if self.force_render || an_active || card_gen != self.last_card_gen {
             self.render_card_now();
         }
-        // Aurora ribbons flow continuously while the Dock is visible, even
-        // when the pointer rests still; the ~60 fps gate in `gpu_render_dock`
-        // keeps this smooth and only the glass layer is repainted.
-        if self.cfg.glass == GlassStyle::Aurora {
-            if let Some(d) = &mut self.dock {
-                if !d.closing && d.anims.hide.value < 0.98 && d.pointer_in {
-                    d.glass_need = true;
-                }
-            }
-        }
         if self.grab_pending[1].is_some() {
             all_done = false;
         } else {
@@ -3894,14 +3936,9 @@ impl App {
         key_mix_rgba(&mut key, theme.pal.hi);
         key_mix_rgba(&mut key, theme.pal.shadow);
         key_mix_f32(&mut key, theme.pal.tint_gain);
-        // Aurora ribbons are continuous: include the exact time so any repaint
-        // (hover animation, backdrop change) advances them smoothly. Crystal /
-        // mist keep their lighting static: a periodic time bucket here made
-        // the cached glass re-render in visible steps whenever the Dock was
-        // animating (hovering across icons), which flashed behind the icons.
-        if glass == crate::config::GlassStyle::Aurora {
-            key_mix_f32(&mut key, time);
-        }
+        // All remaining styles keep their lighting static and are keyed only on
+        // their inputs (no time bucket), so cache hits never re-render in steps.
+        let _ = (glass, time);
         key
     }
 
@@ -3920,7 +3957,7 @@ impl App {
         material: f32,
         cfg: &Settings,
         theme: &crate::theme::Theme,
-        time: f32,
+        _time: f32,
     ) -> u64 {
         let mut key: u64 = 0xcbf2_9ce4_8422_2325;
         match plane {
@@ -3952,7 +3989,6 @@ impl App {
         key_mix_rgba(&mut key, theme.pal.hi);
         key_mix_rgba(&mut key, theme.pal.shadow);
         key_mix_f32(&mut key, theme.pal.tint_gain);
-        key_mix_f32(&mut key, time);
         key
     }
 
@@ -5279,6 +5315,19 @@ impl App {
             for (i, spring) in a.h_style.iter_mut().enumerate() {
                 spring.to(if hover == ConsoleHit::StyleCell(i) { 1.0 } else { 0.0 });
             }
+            for i in 0..console::STATUS_TOGGLE_COUNT {
+                a.status_toggle[i].to(if console::status_toggle_bool(cfg, i) {
+                    1.0
+                } else {
+                    0.0
+                });
+                a.h_status_toggle[i].to(if hover == ConsoleHit::StatusToggle(i) {
+                    1.0
+                } else {
+                    0.0
+                });
+            }
+            a.trigger_t.to(cfg.top_bar_trigger.index() as f32);
             for i in 0..console::SLIDER_COUNT {
                 if slider_active != Some(i) {
                     a.slider[i].to(console::slider_norm(cfg, i));
@@ -16679,9 +16728,29 @@ impl App {
             .iter()
             .any(|(t, at)| *t == text && now.duration_since(*at) < Duration::from_secs(4))
         {
-            self.status_task_done.push((text, now));
+            self.status_task_done.push((text.clone(), now));
+            let title = if self.tr.zh { "任务完成" } else { "Task complete" };
+            self.push_notification(title, text);
         }
         self.refresh_status_tasks(now);
+    }
+
+    /// Appends an entry to the notification center (kept for the session).
+    fn push_notification(&mut self, title: &str, body: String) {
+        let time = format!(
+            "{:02}:{:02}",
+            self.desk_world.now.hour, self.desk_world.now.minute
+        );
+        self.notifications.push(AppNotification {
+            title: title.to_string(),
+            body,
+            time,
+            read: false,
+        });
+        if self.notifications.len() > 30 {
+            self.notifications.remove(0);
+        }
+        self.status_dirty = true;
     }
 
     /// Scans application windows for downloads / installs / copies (title
@@ -16747,7 +16816,9 @@ impl App {
                 .iter()
                 .any(|(t, at)| *t == text && now.duration_since(*at) < Duration::from_secs(4))
             {
-                self.status_task_done.push((text, now));
+                self.status_task_done.push((text.clone(), now));
+                let title = if en { "Task complete" } else { "任务完成" };
+                self.push_notification(title, text);
             }
         }
         self.status_task_done
@@ -17002,6 +17073,24 @@ impl App {
             let sel = self.status_task_sel % tasks.len();
             tasks.rotate_left(sel);
         }
+        let net = self.netinfo.snapshot();
+        let wifi_text = if !net.wifi_ssid.is_empty() {
+            net.wifi_ssid.clone()
+        } else if net.wifi_connected {
+            "Wi-Fi".to_string()
+        } else if en {
+            "Not connected".to_string()
+        } else {
+            "未连接".to_string()
+        };
+        let bluetooth_text = if net.bluetooth_on {
+            if en { "On".to_string() } else { "已开".to_string() }
+        } else if en {
+            "Off".to_string()
+        } else {
+            "已关".to_string()
+        };
+        let unread_notifications = self.notifications.iter().filter(|n| !n.read).count();
         self.status_data = TopBarData {
             time,
             date,
@@ -17016,6 +17105,22 @@ impl App {
             media: media_s,
             english: en,
             tasks,
+            show_start: self.cfg.status_start,
+            show_search: self.cfg.status_search,
+            show_weather: self.cfg.status_weather,
+            show_task: self.cfg.status_task,
+            show_system: self.cfg.status_system,
+            show_wifi: self.cfg.status_wifi,
+            wifi_text,
+            show_bluetooth: self.cfg.status_bluetooth
+                && (net.bluetooth_present || net.bluetooth_on),
+            bluetooth_text,
+            show_battery: self.cfg.status_battery,
+            show_media: self.cfg.status_media,
+            show_tray: self.cfg.status_tray,
+            show_notifications: self.cfg.status_notifications,
+            unread_notifications,
+            show_control: self.cfg.status_control,
         };
     }
 
@@ -17313,6 +17418,34 @@ impl App {
                     self.toggle_control_center();
                 } else if hit == TopBarHit::Tray {
                     self.toggle_tray_panel();
+                } else if hit == TopBarHit::Start {
+                    self.close_tray_panel();
+                    self.close_control_center();
+                    self.close_top_panel();
+                    crate::sys::quick_actions::open_start_menu();
+                } else if hit == TopBarHit::Search {
+                    self.close_tray_panel();
+                    self.close_control_center();
+                    self.close_top_panel();
+                    self.open_launcher();
+                } else if hit == TopBarHit::Wifi || hit == TopBarHit::Bluetooth {
+                    self.close_tray_panel();
+                    self.close_top_panel();
+                    self.toggle_control_center();
+                } else if hit == TopBarHit::Notifications {
+                    self.close_tray_panel();
+                    self.close_control_center();
+                    let opening = !self
+                        .top_panel
+                        .as_ref()
+                        .is_some_and(|p| !p.closing && p.kind == PanelKind::Notifications);
+                    if opening {
+                        for n in &mut self.notifications {
+                            n.read = true;
+                        }
+                        self.status_dirty = true;
+                    }
+                    self.toggle_top_panel(PanelKind::Notifications);
                 } else {
                     self.close_tray_panel();
                     self.close_control_center();
@@ -17334,7 +17467,13 @@ impl App {
                         TopBarHit::Battery => self.toggle_top_panel(PanelKind::Battery),
                         TopBarHit::Media => self.toggle_top_panel(PanelKind::Media),
                         TopBarHit::None => self.close_top_panel(),
-                        TopBarHit::Control | TopBarHit::Tray => {}
+                        TopBarHit::Control
+                        | TopBarHit::Tray
+                        | TopBarHit::Start
+                        | TopBarHit::Search
+                        | TopBarHit::Wifi
+                        | TopBarHit::Bluetooth
+                        | TopBarHit::Notifications => {}
                     }
                 }
             }
@@ -17811,6 +17950,16 @@ impl App {
             ),
         };
         let battery_present = w.status.battery && w.status.battery_percent >= 0;
+        let notifications: Vec<PanelNotice> = self
+            .notifications
+            .iter()
+            .rev()
+            .map(|n| PanelNotice {
+                title: n.title.clone(),
+                body: n.body.clone(),
+                time: n.time.clone(),
+            })
+            .collect();
         PanelData {
             english: en,
             time,
@@ -17855,6 +18004,7 @@ impl App {
             media_can_prev,
             media_can_play,
             media_can_next,
+            notifications,
         }
     }
 
@@ -17913,6 +18063,7 @@ impl App {
             PanelKind::Battery => bar.battery,
             PanelKind::Media => bar.media,
             PanelKind::Calendar => bar.clock,
+            PanelKind::Notifications => bar.notifications,
         };
         let (vx, vy, vw, vh) = crate::glass::capture::virtual_screen();
         let wa = work_area_near(vx + vw / 2, vy + vh / 2);
@@ -18080,6 +18231,7 @@ impl App {
         let volume = quick_actions::volume_percent()
             .map(|p| p as f32 / 100.0)
             .unwrap_or(0.5);
+        let net = self.netinfo.snapshot();
         ControlCenterData {
             english: en,
             battery_present,
@@ -18097,6 +18249,10 @@ impl App {
             volume,
             muted: quick_actions::is_muted().unwrap_or(false),
             material: self.cfg.top_bar_material,
+            wifi_connected: net.wifi_connected,
+            wifi_ssid: net.wifi_ssid,
+            bluetooth_present: net.bluetooth_present,
+            bluetooth_on: net.bluetooth_on,
         }
     }
 
@@ -19795,16 +19951,32 @@ impl App {
         if self.cfg.top_bar && (self.cfg.top_bar_mode == TopBarMode::AutoHide || fs_show || self.status_fs_edge_hide()) {
             let (px, py) = self.cursor;
             let metrics = self.status_work_metrics();
-            // Only the very top screen row wakes a hidden status bar.
+            let trigger = self.cfg.top_bar_trigger;
+            let corner = (28.0 * self.scale.max(0.1)).round() as i32;
+            // Hot zone: legacy whole top row, or one/both top corners. Corner
+            // triggers require a short dwell so clicking browser tabs / close
+            // buttons never summons the bar by accident.
             let hot = metrics.is_some_and(|(x, y, w, _, _, _)| {
                 crate::sys::fullscreen::monitor_rect_at(x + w as i32 / 2, y).is_some_and(
-                    |(ml, mt, mr, _)| px >= ml && px < mr && py <= mt,
+                    |(ml, mt, mr, _)| match trigger {
+                        TopBarTrigger::Edge => px >= ml && px < mr && py <= mt,
+                        TopBarTrigger::Left => {
+                            px >= ml && px < ml + corner && py >= mt && py < mt + corner
+                        }
+                        TopBarTrigger::Right => {
+                            px >= mr - corner && px < mr && py >= mt && py < mt + corner
+                        }
+                        TopBarTrigger::Both => {
+                            (px >= ml && px < ml + corner || px >= mr - corner && px < mr)
+                                && py >= mt
+                                && py < mt + corner
+                        }
+                    },
                 )
             });
             // Fixed top strip covering the monitor-top edge down to the
             // revealed bar's bottom (including any gap above the bar). A latch
-            // set by touching the top edge keeps the bar open while the pointer
-            // moves within this strip, and fixes the old edge oscillation.
+            // keeps the bar open while the pointer moves within this strip.
             let in_top_zone = metrics.is_some_and(|(x, y, w, h, _, _)| {
                 crate::sys::fullscreen::monitor_rect_at(x + w as i32 / 2, y).is_some_and(
                     |(ml, mt, mr, _)| {
@@ -19817,14 +19989,27 @@ impl App {
                     },
                 )
             });
-            if hot {
+            let instant = trigger == TopBarTrigger::Edge;
+            if hot && instant {
                 self.status_edge_open = true;
-            } else if self.status_edge_open && !in_top_zone {
-                self.status_edge_open = false;
+                self.status_hot_at = None;
+            } else if hot {
+                let since = *self.status_hot_at.get_or_insert_with(Instant::now);
+                if now.duration_since(since) >= Duration::from_millis(180) {
+                    self.status_edge_open = true;
+                    self.status_hot_at = None;
+                }
+            } else {
+                self.status_hot_at = None;
             }
-            let keep_open = self.status_edge_open && in_top_zone;
+            // The pointer can rest in the hot corner (often outside the bar's
+            // inset capsule): keep the latch open there as well as on the bar.
+            if self.status_edge_open && !in_top_zone && !hot {
+                self.status_edge_open = false;
+                self.status_hot_at = None;
+            }
+            let keep_open = self.status_edge_open && (in_top_zone || hot);
             let target = if fs_show
-                || hot
                 || keep_open
                 || self.top_panel.is_some()
                 || self.control_center.is_some()
@@ -19842,6 +20027,7 @@ impl App {
         } else {
             self.status_slide = 0.0;
             self.status_edge_open = false;
+            self.status_hot_at = None;
         }
         self.sync_status_bar();
         self.sync_status_reservation();

@@ -33,7 +33,9 @@ use crate::config::GlassStyle;
 use crate::glass::blur::boxes_for_gauss;
 use crate::render::glass_fx::{effective_tint, GlassSpec};
 
-use super::core::{Draw, Gpu, Rt, BGRA, RGBA32F};
+use super::core::{Draw, Gpu, Rt, BGRA};
+#[cfg(test)]
+use super::core::RGBA32F;
 
 const SRC: &str = include_str!("glass.hlsl");
 
@@ -133,9 +135,6 @@ pub struct GpuGlass {
     ps_box_v: ID3D11PixelShader,
     cb: ID3D11Buffer,
     blur_cb: ID3D11Buffer,
-    /// Shared scratch: the aurora per-column table of the last aurora paint
-    /// (`RGBA32F`, 2 rows: ribbons, colours).
-    aurora: RefCell<Option<Rt>>,
     /// Shared scratch: a copy of the target content the shader blends over
     /// in composite mode (`BGRA`, size of the last composite target).
     backdrop: RefCell<Option<Rt>>,
@@ -156,7 +155,6 @@ impl GpuGlass {
             ps_box_v,
             cb,
             blur_cb,
-            aurora: RefCell::new(None),
             backdrop: RefCell::new(None),
         })
     }
@@ -215,7 +213,6 @@ impl GpuGlass {
         // style profile: refraction factor, wash, ambient rim strength
         let (refr_k, wash_k, rim_all) = match style {
             GlassStyle::Crystal => (1.00, 0.0, 0.46),
-            GlassStyle::Aurora => (1.00, 1.0, 0.46),
             GlassStyle::Mist => (0.00, 2.0, 0.26),
         };
         let refr = spec.refraction.clamp(0.0, 1.0) * refr_k;
@@ -312,8 +309,6 @@ impl GpuGlass {
         } else {
             mat
         };
-        let aur_lift = 0.50 + 0.10 * spec.hover;
-        // Bar-like shapes use horizontal Aurora ribbons instead of diagonals.
         let wide_bar = sh.w > sh.h * 12.0;
         // The two diagonal specular beams were removed from the glass shader.
         let spec_k = 0.0;
@@ -341,59 +336,6 @@ impl GpuGlass {
             _ => (0.0, 0.0, 0.0, 0.0),
         };
 
-        // Aurora: per-column tables for the flowing ribbons (2 rows: the
-        // ribbon positions + ray modulation, then the column colour).
-        if style == GlassStyle::Aurora {
-            let n = (x1 - x0 + 1) as usize;
-            let t = spec.time;
-            // Two rows of RGBA32F: ribbon positions + ray modulation, then the
-            // column colour. Built in one pass over the columns and uploaded
-            // only when the glass layer is actually repainted.
-            let mut rows = vec![0u8; n * 32];
-            let row1_off = n * 16;
-            for (i, px) in (x0..=x1).enumerate() {
-                let lx = px as f32 + 0.5 - sh.x;
-                let ax = (lx / sh.w.max(1.0)).clamp(0.0, 1.0);
-                let (y0, y1, y2) = if wide_bar {
-                    let y0 = 0.42 + 0.08 * (ax * 5.2 - t * 0.55).sin();
-                    let y1 = 0.72 + 0.06 * (ax * 4.1 - t * 0.42 + 1.7).sin();
-                    let y2 = y0 - 0.085 + 0.020 * (ax * 9.0 + t * 0.8).sin();
-                    (y0, y1, y2)
-                } else {
-                    let y0 = 0.20 + 0.40 * ax + 0.10 * (ax * 5.2 - t * 0.55).sin();
-                    let y1 = 0.66 + 0.20 * ax + 0.07 * (ax * 4.1 - t * 0.42 + 1.7).sin();
-                    let y2 = y0 - 0.085 + 0.025 * (ax * 9.0 + t * 0.8).sin();
-                    (y0, y1, y2)
-                };
-                let ray = 0.86 + 0.14 * (ax * 22.0 - t * 1.05).sin();
-                let base = i * 16;
-                for (k, f) in [y0, y1, y2, ray].iter().enumerate() {
-                    let o = base + k * 4;
-                    rows[o..o + 4].copy_from_slice(&f.to_le_bytes());
-                }
-                // `smoothstep(0.05, 0.95, ax)`
-                let st = ((ax - 0.05) / (0.95 - 0.05)).clamp(0.0, 1.0);
-                let g = st * st * (3.0 - 2.0 * st);
-                for (k, f) in [
-                    a0[0] + (a1[0] - a0[0]) * g,
-                    a0[1] + (a1[1] - a0[1]) * g,
-                    a0[2] + (a1[2] - a0[2]) * g,
-                    0.0f32,
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let o = row1_off + base + k * 4;
-                    rows[o..o + 4].copy_from_slice(&f.to_le_bytes());
-                }
-            }
-            let mut aur = self.aurora.borrow_mut();
-            ensure_rt(&mut aur, &gpu.device, n as u32, 2, RGBA32F, false)?;
-            if let Some(tex) = aur.as_ref() {
-                tex.upload(&gpu.ctx, &rows, n * 16);
-            }
-        }
-
         let cb = GlassCb {
             shape: [sh.x, sh.y, sh.w, sh.h],
             mid: [cx, cy, hw, hh],
@@ -411,7 +353,7 @@ impl GpuGlass {
             prof: [sheen_top, shade_k, sheen_k, spec_k],
             mist: [mist_haze, mist_grain, wash_k, rim_all],
             shk: [shadow_k, sh_dy, inv_sh, inv_contact],
-            rim: [inv_glow, inv_shade, inv_rim, aur_lift],
+            rim: [inv_glow, inv_shade, inv_rim, 0.0],
             edge: [7.0 * s, 4.6 * s, 6.0 * s, 1.6 * s],
             cau: [1.5 * s, 7.6 * s, 1.9 * s, 0.1 * s],
             cau2: [4.2 * s, 1.4 * s, 7.0 * s, 1.8 * s],
@@ -427,7 +369,7 @@ impl GpuGlass {
                 flag(glow_on),
             ],
             flags2: [
-                flag(style == GlassStyle::Aurora),
+                0.0,
                 flag(style == GlassStyle::Mist),
                 flag(refr > 0.0),
                 flag(wide_bar),
@@ -458,11 +400,6 @@ impl GpuGlass {
             }
             if let Some(srv) = blurred {
                 d = d.srv(2, srv);
-            }
-        }
-        if style == GlassStyle::Aurora {
-            if let Some(t) = self.aurora.borrow().as_ref() {
-                d = d.srv(3, t.srv());
             }
         }
         gpu.draw(&d);
@@ -1113,7 +1050,6 @@ mod tests {
                     for composite in [false, true] {
                         let dark = match style {
                             GlassStyle::Crystal => 0.0,
-                            GlassStyle::Aurora => 1.0,
                             GlassStyle::Mist => 0.5,
                         };
                         let name = format!(
@@ -1141,7 +1077,7 @@ mod tests {
                 c.hover = 0.5;
             }),
             with(base("Aurora r0.6 b6 comp shadow+glow"), |c| {
-                c.style = GlassStyle::Aurora;
+                c.style = GlassStyle::Crystal;
                 c.dark = 1.0;
                 c.composite = true;
                 c.shadow = 0.7;
@@ -1155,7 +1091,7 @@ mod tests {
                 c.refraction = 1.0;
             }),
             with(base("Aurora no plane (fallback)"), |c| {
-                c.style = GlassStyle::Aurora;
+                c.style = GlassStyle::Crystal;
                 c.dark = 1.0;
                 c.no_plane = true;
                 c.accent = Accent::Mint;
@@ -1172,7 +1108,7 @@ mod tests {
                 c.plane_size = (260, 200);
             }),
             with(base("Aurora r0.6 b6 win(37,19) comp"), |c| {
-                c.style = GlassStyle::Aurora;
+                c.style = GlassStyle::Crystal;
                 c.dark = 1.0;
                 c.win = (37, 19);
                 c.plane_size = (260, 200);
@@ -1195,7 +1131,7 @@ mod tests {
             }),
             // shape touching / exceeding the target border
             with(base("Aurora r1 b6 border-to-border"), |c| {
-                c.style = GlassStyle::Aurora;
+                c.style = GlassStyle::Crystal;
                 c.dark = 1.0;
                 c.refraction = 1.0;
                 c.shape = Shape {
@@ -1230,7 +1166,7 @@ mod tests {
             }),
             // tiny shape (narrow aurora table)
             with(base("Aurora r1 b6 tiny"), |c| {
-                c.style = GlassStyle::Aurora;
+                c.style = GlassStyle::Crystal;
                 c.dark = 1.0;
                 c.refraction = 1.0;
                 c.shape = Shape {
@@ -1407,7 +1343,7 @@ float4 PSFloatTest(float4 pos : SV_Position) : SV_Target0 {
         let mut glass = GpuGlass::new(&gpu).expect("shaders");
         for (composite, shadow) in [(false, 0.0), (true, 0.0), (true, 1.0), (false, 1.0)] {
             let mut c = base("box");
-            c.style = GlassStyle::Aurora;
+            c.style = GlassStyle::Crystal;
             c.dark = 1.0;
             c.composite = composite;
             c.shadow = shadow;

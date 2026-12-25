@@ -168,7 +168,6 @@ impl Tr {
     pub fn glass_name(&self, s: GlassStyle) -> &'static str {
         match s {
             GlassStyle::Crystal => self.pick("晶体", "Crystal"),
-            GlassStyle::Aurora => self.pick("极光", "Aurora"),
             GlassStyle::Mist => self.pick("薄雾", "Mist"),
         }
     }
@@ -212,8 +211,9 @@ impl Tr {
         match i {
             0 => self.pick("桌面", "Desktop"),
             1 => self.pick("Dock 栏", "Dock"),
-            2 => self.pick("外观", "Appearance"),
-            3 => self.pick("系统", "System"),
+            2 => self.pick("状态栏", "Status bar"),
+            3 => self.pick("外观", "Appearance"),
+            4 => self.pick("系统", "System"),
             _ => self.pick("小组件库", "Widget library"),
         }
     }
@@ -233,6 +233,76 @@ impl Tr {
         self.pick(
             "显示、行为与固定应用；图标、圆角、材质和位置在「外观 → Dock 栏」调整",
             "Visibility, behaviour and pinned apps; icon size, corners, material and bottom gap are in Appearance → Dock",
+        )
+    }
+    pub fn console_title_status(&self) -> &'static str {
+        self.pick("状态栏", "Status bar")
+    }
+    pub fn console_sub_status(&self) -> &'static str {
+        self.pick(
+            "系统托盘式状态栏：开始、搜索、Wi-Fi、蓝牙、日历、通知及各显示项；材质与圆角在「外观 → 状态栏」调整",
+            "System-tray style bar: Start, Search, Wi-Fi, Bluetooth, calendar, notifications and items; material and corner are in Appearance → Status bar",
+        )
+    }
+    pub fn status_trigger_title(&self) -> &'static str {
+        self.pick("自动隐藏 / 全屏唤出", "Auto-hide / fullscreen reveal")
+    }
+    pub fn status_trigger_name_title(&self) -> &'static str {
+        self.pick("鼠标移到此处呼出状态栏", "Move pointer here to reveal")
+    }
+    pub fn status_trigger_desc(&self) -> &'static str {
+        self.pick(
+            "角落需停留约 0.2 秒，避免点击窗口按钮时误触",
+            "Corners require a ~0.2s dwell so window buttons do not trigger it",
+        )
+    }
+    pub fn status_trigger_name(&self, i: usize) -> &'static str {
+        match i {
+            0 => self.pick("顶部边缘", "Top edge"),
+            1 => self.pick("左上角", "Top-left"),
+            2 => self.pick("右上角", "Top-right"),
+            _ => self.pick("左右两角", "Either corner"),
+        }
+    }
+    pub fn status_items_title(&self) -> &'static str {
+        self.pick("状态栏显示项目", "Status bar items")
+    }
+    pub fn status_row_title(&self, i: usize) -> &'static str {
+        match i {
+            0 => self.pick("开始按钮", "Start button"),
+            1 => self.pick("搜索", "Search"),
+            2 => self.pick("天气", "Weather"),
+            3 => self.pick("任务胶囊", "Task capsule"),
+            4 => self.pick("系统占用", "System usage"),
+            5 => self.pick("Wi-Fi", "Wi-Fi"),
+            6 => self.pick("蓝牙", "Bluetooth"),
+            7 => self.pick("电量", "Battery"),
+            8 => self.pick("媒体信息", "Media"),
+            9 => self.pick("托盘展开", "Tray overflow"),
+            10 => self.pick("通知", "Notifications"),
+            _ => self.pick("控制中心", "Control Center"),
+        }
+    }
+    pub fn status_row_desc(&self, i: usize) -> &'static str {
+        match i {
+            0 => self.pick("打开 Windows 开始菜单（Win 键）", "Open Windows Start (Win key)"),
+            1 => self.pick("打开应用搜索（应用库）", "Open app search (library)"),
+            2 => self.pick("天气与温度胶囊", "Weather and temperature pill"),
+            3 => self.pick("下载 / 安装等后台任务进度与完成提醒", "Background task progress and completion reminders"),
+            4 => self.pick("CPU 与内存占用", "CPU and memory usage"),
+            5 => self.pick("显示当前 Wi-Fi 名称", "Show the current Wi-Fi network"),
+            6 => self.pick("显示蓝牙开关状态", "Show Bluetooth radio state"),
+            7 => self.pick("电量与充电状态", "Battery level and charging"),
+            8 => self.pick("正在播放的媒体", "Now playing media"),
+            9 => self.pick("后台托盘应用图标", "Background tray app icons"),
+            10 => self.pick("最近的任务完成与回收站通知", "Recent task and recycle notifications"),
+            _ => self.pick("打开快捷控制面板", "Open quick controls"),
+        }
+    }
+    pub fn status_footer_hint(&self) -> &'static str {
+        self.pick(
+            "点击 Wi-Fi / 蓝牙打开控制中心 · 点击通知查看最近提醒 · 隐藏状态栏后把鼠标移到所选热区即可呼出",
+            "Click Wi-Fi / Bluetooth for Control Center · click the bell for notifications · reveal a hidden bar from the chosen hot zone",
         )
     }
     pub fn console_title_studio(&self) -> &'static str {

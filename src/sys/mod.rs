@@ -7,6 +7,7 @@ pub mod fullscreen;
 pub mod icon;
 pub mod log;
 pub mod media;
+pub mod netinfo;
 pub mod quick_actions;
 pub mod shell;
 pub mod lunar;

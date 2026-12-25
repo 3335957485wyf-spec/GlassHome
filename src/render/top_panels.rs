@@ -44,6 +44,15 @@ pub enum PanelKind {
     Battery,
     Calendar,
     Media,
+    Notifications,
+}
+
+/// One row in the notification center.
+#[derive(Clone, Debug, Default)]
+pub struct PanelNotice {
+    pub title: String,
+    pub body: String,
+    pub time: String,
 }
 
 /// Everything a panel may show for one frame. `Default` is a valid (mostly
@@ -94,6 +103,8 @@ pub struct PanelData {
     pub media_can_prev: bool,
     pub media_can_play: bool,
     pub media_can_next: bool,
+    // notifications (newest first)
+    pub notifications: Vec<PanelNotice>,
 }
 
 /// What a logical point inside a panel hits.
@@ -237,6 +248,7 @@ pub fn paint_top_panel(
         PanelKind::Battery => paint_battery(pix, &p, data, theme, text, s, xf),
         PanelKind::Calendar => paint_calendar(pix, &p, data, theme, text, s, xf),
         PanelKind::Media => paint_media(pix, &p, data, theme, text, s, xf, hover),
+        PanelKind::Notifications => paint_notifications(pix, &p, data, theme, text, s, xf),
     }
 }
 
@@ -318,6 +330,8 @@ fn panel_title(kind: PanelKind, english: bool) -> &'static str {
         (PanelKind::Calendar, true) => "Date & Time",
         (PanelKind::Media, false) => "媒体",
         (PanelKind::Media, true) => "Media",
+        (PanelKind::Notifications, false) => "通知",
+        (PanelKind::Notifications, true) => "Notifications",
     }
 }
 
@@ -328,6 +342,7 @@ fn pref_width(kind: PanelKind) -> f32 {
         PanelKind::Battery => 372.0,
         PanelKind::Calendar => 408.0,
         PanelKind::Media => 432.0,
+        PanelKind::Notifications => 388.0,
     }
 }
 
@@ -376,6 +391,7 @@ fn plan(kind: PanelKind, data: &PanelData, _text: &mut TextSystem, max_width: f3
         PanelKind::Battery => plan_battery(&p, data),
         PanelKind::Calendar => plan_calendar(&p, data),
         PanelKind::Media => plan_media(&mut p, data),
+        PanelKind::Notifications => plan_notifications(data),
     };
     p.h = if h.is_finite() { h.max(0.0) } else { 0.0 };
 
@@ -468,6 +484,16 @@ fn plan_calendar(p: &Plan, data: &PanelData) -> f32 {
         0.0
     };
     grid_bottom + note + BOTTOM_PAD
+}
+
+const NOTICE_ROW_H: f32 = 66.0;
+
+fn plan_notifications(data: &PanelData) -> f32 {
+    let n = data.notifications.len().min(6);
+    if n == 0 {
+        return BODY_TOP + 2.0 + 78.0 + BOTTOM_PAD;
+    }
+    BODY_TOP + NOTICE_ROW_H * n as f32 + BOTTOM_PAD
 }
 
 fn plan_media(p: &mut Plan, data: &PanelData) -> f32 {
@@ -2275,6 +2301,127 @@ fn paint_calendar(
 }
 
 // ---------------------------------------------------------------------------
+// Notifications panel
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn paint_notifications(
+    pix: &mut Pixmap,
+    p: &Plan,
+    data: &PanelData,
+    theme: &Theme,
+    text: &mut TextSystem,
+    s: f32,
+    xf: Transform,
+) {
+    let pal = &theme.pal;
+    let dark = theme.is_dark();
+    let iw = (p.w - 2.0 * p.pad).max(0.0);
+    let y0 = BODY_TOP;
+    if data.notifications.is_empty() {
+        let cy = y0 + 38.0;
+        ui_icons::draw(
+            pix,
+            UiIcon::BellOff,
+            p.w * 0.5,
+            cy - 8.0,
+            26.0,
+            pal.ink3.with_a(0.8),
+            xf,
+        );
+        draw_text_center(
+            pix,
+            text,
+            if data.english {
+                "No new notifications"
+            } else {
+                "暂无新通知"
+            },
+            p.w * 0.5,
+            cy + 20.0,
+            FontId::Regular,
+            12.5,
+            pal.ink2.with_a(0.9),
+            iw,
+            s,
+        );
+        return;
+    }
+    let shown = data.notifications.len().min(6);
+    let mut y = y0;
+    for (i, n) in data.notifications.iter().take(shown).enumerate() {
+        let cy = y + 22.0;
+        fill_circle(
+            pix,
+            p.pad + 14.0,
+            cy,
+            13.0,
+            &solid_paint(theme.accent.solid.with_a(0.18)),
+            xf,
+        );
+        ui_icons::draw(
+            pix,
+            UiIcon::Bell,
+            p.pad + 14.0,
+            cy,
+            13.0,
+            theme.accent.solid,
+            xf,
+        );
+        let title_max = (iw - 100.0).max(0.0);
+        draw_text(
+            pix,
+            text,
+            &n.title,
+            p.pad + 36.0,
+            cy - 7.0,
+            FontId::Bold,
+            13.0,
+            pal.ink.with_a(0.98),
+            title_max,
+            s,
+        );
+        draw_text_right(
+            pix,
+            text,
+            &n.time,
+            p.w - p.pad,
+            cy - 7.0,
+            FontId::Regular,
+            10.5,
+            pal.ink3.with_a(0.9),
+            46.0,
+            s,
+        );
+        draw_text(
+            pix,
+            text,
+            &n.body,
+            p.pad + 36.0,
+            cy + 12.0,
+            FontId::Regular,
+            11.0,
+            pal.ink2.with_a(0.92),
+            (iw - 36.0).max(0.0),
+            s,
+        );
+        if i + 1 < shown {
+            fill_rrect(
+                pix,
+                p.pad,
+                y + NOTICE_ROW_H - 1.0,
+                iw,
+                1.0,
+                0.0,
+                &solid_paint(pal.divider.with_a(if dark { 0.08 } else { 0.09 })),
+                xf,
+            );
+        }
+        y += NOTICE_ROW_H;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Media panel
 // ---------------------------------------------------------------------------
 
@@ -2951,6 +3098,18 @@ mod tests {
             media_can_prev: true,
             media_can_play: true,
             media_can_next: true,
+            notifications: vec![
+                PanelNotice {
+                    title: if english { "Task complete" } else { "任务完成" }.into(),
+                    body: if english { "Download finished · Chrome" } else { "下载完成 · Chrome" }.into(),
+                    time: "15:58".into(),
+                },
+                PanelNotice {
+                    title: if english { "Task complete" } else { "任务完成" }.into(),
+                    body: if english { "Moved 3 files to Recycle Bin" } else { "已移到回收站 · 3 个文件" }.into(),
+                    time: "15:40".into(),
+                },
+            ],
         }
     }
 
@@ -3877,6 +4036,7 @@ mod tests {
             media_can_prev: false,
             media_can_play: false,
             media_can_next: false,
+            notifications: Vec::new(),
         };
         let th = theme(false);
         for kind in KINDS {
@@ -3958,5 +4118,59 @@ mod tests {
             !(p[0] > 240 && p[1] < 30 && p[2] > 240),
             "stale magenta leaked through: {p:?}"
         );
+    }
+
+    #[test]
+    fn notifications_panel_lays_out_paints_and_invites_close() {
+        let _guard = lock();
+        let mut ts = TextSystem::new();
+        let th = theme(false);
+        let mut data = populated(false);
+        assert!(data.notifications.len() >= 2);
+        let l = layout(PanelKind::Notifications, &data, &mut ts, 600.0);
+        assert!(l.visible[2] >= 300.0 && l.visible[3] > 190.0, "layout {:?}", l.visible);
+        assert_eq!(
+            hit_test(
+                PanelKind::Notifications,
+                &data,
+                &mut ts,
+                600.0,
+                l.close[0] + l.close[2] * 0.5,
+                l.close[1] + l.close[3] * 0.5
+            ),
+            PanelHit::Close
+        );
+        let pw = (l.visible[2] * 1.25).round() as u32;
+        let ph = (l.visible[3] * 1.25).round() as u32;
+        let mut pix = Pixmap::new(pw, ph).unwrap();
+        paint_top_panel(
+            &mut pix,
+            PanelKind::Notifications,
+            &data,
+            &th,
+            &mut ts,
+            1.25,
+            PanelHit::None,
+        );
+        assert!(pix.data().iter().any(|b| *b > 0));
+        // Empty state is shorter but still paints.
+        data.notifications.clear();
+        let le = layout(PanelKind::Notifications, &data, &mut ts, 600.0);
+        assert!(le.visible[3] < l.visible[3] && le.visible[3] > 100.0);
+        let mut pix2 = Pixmap::new(
+            (le.visible[2] * 1.25).round() as u32,
+            (le.visible[3] * 1.25).round() as u32,
+        )
+        .unwrap();
+        paint_top_panel(
+            &mut pix2,
+            PanelKind::Notifications,
+            &data,
+            &th,
+            &mut ts,
+            1.25,
+            PanelHit::None,
+        );
+        assert!(pix2.data().iter().any(|b| *b > 0));
     }
 }

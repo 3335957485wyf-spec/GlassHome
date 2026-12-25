@@ -11,7 +11,7 @@
 //
 // Texture slots
 //   PSGlass : t0 copy of the current target content (composite only),
-//             t1 raw plane, t2 blurred plane, t3 aurora per-column table
+//             t1 raw plane, t2 blurred plane
 //   PSDown / PSBoxH / PSBoxV : t1 source
 //
 // `composite`: the CPU blends the glass over the existing pixels itself and,
@@ -23,7 +23,6 @@
 Texture2D<float4> tDst : register(t0);
 Texture2D<float4> tPlane : register(t1);
 Texture2D<float4> tBlur : register(t2);
-Texture2D<float4> tAur : register(t3);
 Texture2D<float4> tSrc : register(t1);
 
 // ---------------------------------------------------------------------------
@@ -211,43 +210,11 @@ float to_b(float q) {
     return r;
 }
 
-// Aurora ribbon falloff.
-float band(float dist, float w) {
-    float u = fdiv(dist, w);
-    if (u < 1.0) {
-        precise float k = 1.0 - u * u;
-        precise float r = k * k;
-        return r;
-    }
-    return 0.0;
-}
-
 float corner_at(float ux, float uy) {
     if (ux <= 0.0 || uy <= 0.0) {
         return 0.0;
     }
     return clamp(fdiv(pow(ux, gCaustic.x) * pow(uy, gCaustic.y), gCaustic.z), 0.0, 1.0);
-}
-
-// One channel of the aurora screen blend (three ribbons in sequence).
-float aurora_ch(float v0, float c0, float c1, float c2, float k0, float k1, float k2, float dark) {
-    precise float kk;
-    precise float normal;
-    precise float screen;
-    precise float v = v0;
-    kk = clamp(k0, 0.0, 1.0);
-    normal = v + (c0 - v) * kk;
-    screen = 1.0 - (1.0 - v) * (1.0 - clamp(c0 * kk, 0.0, 1.0));
-    v = normal + (screen - normal) * dark;
-    kk = clamp(k1, 0.0, 1.0);
-    normal = v + (c1 - v) * kk;
-    screen = 1.0 - (1.0 - v) * (1.0 - clamp(c1 * kk, 0.0, 1.0));
-    v = normal + (screen - normal) * dark;
-    kk = clamp(k2, 0.0, 1.0);
-    normal = v + (c2 - v) * kk;
-    screen = 1.0 - (1.0 - v) * (1.0 - clamp(c2 * kk, 0.0, 1.0));
-    v = normal + (screen - normal) * dark;
-    return v;
 }
 
 // 8-bit output of 0..1 floats, quantised like the CPU (`(v * 255 + 0.5) as u8`
@@ -280,7 +247,6 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target0 {
     bool sharp_backdrop = gFlags.y > 0.5;
     bool has_surface_alpha = gFlags.z > 0.5;
     bool glow_on = gFlags.w > 0.5;
-    bool aurora = gFlags2.x > 0.5;
     bool mist = gFlags2.y > 0.5;
     bool wide_bar = gFlags2.w > 0.5;
     bool has_plane = gFall.w > 0.5;
@@ -440,33 +406,6 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target0 {
         [branch] if (mixv > 0.0) {
             col = mix3(col, ac, clamp(mixv, 0.0, 1.0));
         }
-    }
-
-    // ---- aurora: flowing ribbons of accent light
-    [branch] if (aurora) {
-        int xi = px - (int) gBlur.z;
-        float4 a = tAur.Load(int3(xi, 0, 0));          // y0, y1, y2, ray
-        float3 c0 = tAur.Load(int3(xi, 1, 0)).rgb;     // column colour
-        precise float f0 = band(abs(ay - a.x), 0.20);
-        precise float f1 = band(abs(ay - a.y), 0.105);
-        precise float f2 = band(abs(ay - a.z), 0.034);
-        precise float lift = gRim.w * a.w;
-        precise float k0 = f0 * lift * 1.12;
-        precise float k1 = f1 * lift * 0.70;
-        precise float k2 = f2 * lift * 0.85;
-        precise float3 c1 = float3(
-            c0.r + (1.0 - c0.r) * 0.24,
-            c0.g + (1.0 - c0.g) * 0.24,
-            c0.b + (1.0 - c0.b) * 0.24);
-        precise float3 c2 = float3(
-            c0.r + (1.0 - c0.r) * 0.64,
-            c0.g + (1.0 - c0.g) * 0.64,
-            c0.b + (1.0 - c0.b) * 0.64);
-        precise float3 nc = float3(
-            aurora_ch(col.r, c0.r, c1.r, c2.r, k0, k1, k2, gLight.z),
-            aurora_ch(col.g, c0.g, c1.g, c2.g, k0, k1, k2, gLight.z),
-            aurora_ch(col.b, c0.b, c1.b, c2.b, k0, k1, k2, gLight.z));
-        col = clamp(nc, 0.0, 1.0);
     }
 
     // ---- mist haze: a soft fog gradient, no refraction involved

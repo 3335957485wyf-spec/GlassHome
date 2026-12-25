@@ -38,18 +38,22 @@ pub const PAGE_STUDIO: usize = 2;
 pub const PAGE_SYSTEM: usize = 3;
 /// Dedicated desktop-widget gallery (all 14 kinds, styles and dock previews).
 pub const PAGE_GALLERY: usize = 4;
-/// Left sidebar entries: Desktop, Dock, Appearance, System, Widget library.
-pub const NAV_COUNT: usize = 5;
+/// Status-bar items and pointer-reveal trigger.
+pub const PAGE_STATUS: usize = 5;
+/// Left sidebar entries: Desktop, Dock, Status bar, Appearance, System, Widget library.
+pub const NAV_COUNT: usize = 6;
 pub const NAV_DESKTOP: usize = 0;
 pub const NAV_DOCK: usize = 1;
-pub const NAV_STUDIO: usize = 2;
-pub const NAV_SYSTEM: usize = 3;
-pub const NAV_GALLERY: usize = 4;
+pub const NAV_STATUS: usize = 2;
+pub const NAV_STUDIO: usize = 3;
+pub const NAV_SYSTEM: usize = 4;
+pub const NAV_GALLERY: usize = 5;
 
 pub fn nav_page(nav: usize) -> usize {
     match nav {
         NAV_DESKTOP => PAGE_WIDGETS,
         NAV_DOCK => PAGE_DOCK,
+        NAV_STATUS => PAGE_STATUS,
         NAV_STUDIO => PAGE_STUDIO,
         NAV_SYSTEM => PAGE_SYSTEM,
         NAV_GALLERY => PAGE_GALLERY,
@@ -83,6 +87,10 @@ const STUDIO_CARD_Y: f32 = 266.0;
 pub const TOGGLE_COUNT: usize = 8;
 /// Toggle rows on the System page (live, motion, topmost, autostart).
 pub const SYS_ROWS: usize = 4;
+/// Number of status-bar item toggles on the Status bar page.
+pub const STATUS_TOGGLE_COUNT: usize = 12;
+/// Number of glass styles (aurora removed).
+pub const STYLE_N: usize = 2;
 
 /// Height of the draggable caption strip at the top of the window.
 pub const CAPTION_H: f32 = 34.0;
@@ -131,7 +139,7 @@ const SEG_H: f32 = 30.0;
 const TOGGLE_W: f32 = 44.0;
 const TOGGLE_H: f32 = 24.0;
 
-const STYLE_TW: f32 = (CW - 2.0 * TILE_GAP) / 3.0;
+const STYLE_TW: f32 = (CW - (STYLE_N - 1) as f32 * TILE_GAP) / STYLE_N as f32;
 
 fn contains(r: R4, x: f32, y: f32) -> bool {
     x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3
@@ -172,8 +180,11 @@ pub struct Layout {
     pub top_bar_toggle: R4,
     pub top_bar_mode_seg: R4,
     pub tiles: [R4; DOCK_MAX + 1],
+    // status page
+    pub status_trigger_seg: R4,
+    pub status_toggles: [R4; STATUS_TOGGLE_COUNT],
     // appearance page
-    pub style_tiles: [R4; 3],
+    pub style_tiles: [R4; STYLE_N],
     pub studio_tabs: [R4; STUDIO_TAB_COUNT],
     pub sliders: [R4; DOCK_SLIDER_COUNT],
     pub swatches: [(f32, f32); 6],
@@ -260,12 +271,30 @@ pub fn layout(dock_len: usize) -> Layout {
         30.0,
     );
 
-    let style_tiles: [R4; 3] = std::array::from_fn(|i| {
+    let style_tiles: [R4; STYLE_N] = std::array::from_fn(|i| {
         (
             MX0 + i as f32 * (STYLE_TW + TILE_GAP),
             104.0,
             STYLE_TW,
             64.0,
+        )
+    });
+    // Status bar page: trigger segmented card + two-column toggle grid.
+    let trig_w = 4.0 * 74.0;
+    let status_trigger_seg = (
+        MX1 - 20.0 - trig_w,
+        110.0 + (76.0 - 30.0) * 0.5,
+        trig_w,
+        30.0,
+    );
+    let status_toggles: [R4; STATUS_TOGGLE_COUNT] = std::array::from_fn(|i| {
+        let col = i / 6;
+        let row = i % 6;
+        (
+            MX0 + col as f32 * (CW * 0.5),
+            210.0 + row as f32 * 56.0,
+            CW * 0.5,
+            56.0,
         )
     });
     let tab_gap = 10.0;
@@ -324,6 +353,8 @@ pub fn layout(dock_len: usize) -> Layout {
         top_bar_toggle,
         top_bar_mode_seg,
         tiles,
+        status_trigger_seg,
+        status_toggles,
         style_tiles,
         studio_tabs,
         sliders,
@@ -354,6 +385,8 @@ pub enum ConsoleHit {
     Slider(usize),
     Toggle(usize),
     DockToggle(usize),
+    StatusToggle(usize),
+    StatusTriggerCell(usize),
     TopBarModeCell(usize),
     TopBarFsCell(usize),
     Reset,
@@ -382,6 +415,41 @@ pub fn toggle_bool(s: &Settings, i: usize) -> bool {
         5 => s.widgets_on,
         6 => s.top_bar,
         _ => s.glass_accent_rim,
+    }
+}
+
+/// Status-bar item toggles on the Status bar page.
+pub fn status_toggle_bool(s: &Settings, i: usize) -> bool {
+    match i {
+        0 => s.status_start,
+        1 => s.status_search,
+        2 => s.status_weather,
+        3 => s.status_task,
+        4 => s.status_system,
+        5 => s.status_wifi,
+        6 => s.status_bluetooth,
+        7 => s.status_battery,
+        8 => s.status_media,
+        9 => s.status_tray,
+        10 => s.status_notifications,
+        _ => s.status_control,
+    }
+}
+
+pub fn set_status_toggle(s: &mut Settings, i: usize, on: bool) {
+    match i {
+        0 => s.status_start = on,
+        1 => s.status_search = on,
+        2 => s.status_weather = on,
+        3 => s.status_task = on,
+        4 => s.status_system = on,
+        5 => s.status_wifi = on,
+        6 => s.status_bluetooth = on,
+        7 => s.status_battery = on,
+        8 => s.status_media = on,
+        9 => s.status_tray = on,
+        10 => s.status_notifications = on,
+        _ => s.status_control = on,
     }
 }
 
@@ -520,6 +588,16 @@ pub fn hit_test_page(
                     if contains(a, lx, ly) {
                         return ConsoleHit::AddApp;
                     }
+                }
+            }
+        }
+        PAGE_STATUS => {
+            if contains(l.status_trigger_seg, lx, ly) {
+                return ConsoleHit::StatusTriggerCell(cell_at(lx, l.status_trigger_seg, 4));
+            }
+            for (i, r) in l.status_toggles.iter().enumerate() {
+                if contains(*r, lx, ly) {
+                    return ConsoleHit::StatusToggle(i);
                 }
             }
         }
@@ -843,7 +921,10 @@ pub struct ConsoleFx {
     pub swatch_t: f32,
     pub h_swatch: [f32; 6],
     pub style_t: f32,
-    pub h_style: [f32; 3],
+    pub h_style: [f32; STYLE_N],
+    pub status_toggle: [f32; STATUS_TOGGLE_COUNT],
+    pub h_status_toggle: [f32; STATUS_TOGGLE_COUNT],
+    pub trigger_t: f32,
     pub slider: [f32; SLIDER_COUNT],
     pub h_slider: [f32; SLIDER_COUNT],
     pub dock_slider: [f32; DOCK_SLIDER_COUNT],
@@ -1107,11 +1188,6 @@ fn paint_style_swatch(pix: &mut Pixmap, r: R4, style: GlassStyle, theme: &Theme,
             (0.55, acc.to.with_a(0.46)),
             (1.0, white.with_a(if dark { 0.16 } else { 0.52 })),
         ],
-        GlassStyle::Aurora => vec![
-            (0.0, Rgba::hex(0x0E1738, 0.94)),
-            (0.52, acc.from.with_a(0.80)),
-            (1.0, acc.to.with_a(0.70)),
-        ],
         GlassStyle::Mist => vec![
             (0.0, white.with_a(if dark { 0.30 } else { 0.80 })),
             (0.5, Rgba::hex(0xD9E2F2, 1.0).with_a(if dark { 0.16 } else { 0.52 })),
@@ -1186,68 +1262,6 @@ fn paint_style_swatch(pix: &mut Pixmap, r: R4, style: GlassStyle, theme: &Theme,
                 xf,
             );
         }
-        GlassStyle::Aurora => {
-            // Flowing ribbons of accent light (matches the live aurora shader):
-            // a broad ribbon from accent.from to accent.to with a bright
-            // filament riding its ridge, plus a thinner echo ribbon below.
-            overlay(
-                pix,
-                &[
-                    (0.00, acc.from.with_a(0.0)),
-                    (0.20, acc.from.with_a(0.0)),
-                    (0.36, acc.from.with_a(0.40)),
-                    (0.47, acc.from.with_a(0.74)),
-                    (0.52, white.with_a(0.90)),
-                    (0.58, acc.to.with_a(0.78)),
-                    (0.72, acc.to.with_a(0.34)),
-                    (0.88, acc.to.with_a(0.0)),
-                    (1.00, acc.to.with_a(0.0)),
-                ],
-                r.0,
-                r.1 + r.3 * 1.05,
-                r.0 + r.2,
-                r.1 - r.3 * 0.15,
-            );
-            overlay(
-                pix,
-                &[
-                    (0.00, acc.to.with_a(0.0)),
-                    (0.30, acc.to.with_a(0.0)),
-                    (0.46, acc.to.with_a(0.26)),
-                    (0.56, acc.to.with_a(0.40)),
-                    (0.72, acc.from.with_a(0.20)),
-                    (0.90, acc.from.with_a(0.0)),
-                    (1.00, acc.from.with_a(0.0)),
-                ],
-                r.0,
-                r.1 + r.3 * 1.45,
-                r.0 + r.2,
-                r.1 + r.3 * 0.30,
-            );
-            overlay(
-                pix,
-                &[
-                    (0.0, white.with_a(0.24)),
-                    (0.4, white.with_a(0.0)),
-                    (1.0, Rgba::new(0.0, 0.0, 0.0, 0.10)),
-                ],
-                r.0,
-                r.1,
-                r.0,
-                r.1 + r.3,
-            );
-            stroke_rrect(
-                pix,
-                r.0 + 1.4,
-                r.1 + 1.4,
-                r.2 - 2.8,
-                r.3 - 2.8,
-                radius - 1.4,
-                1.4,
-                &solid_paint(white.with_a(0.38)),
-                xf,
-            );
-        }
         GlassStyle::Mist => {
             // Flat fogged sheet: a soft diagonal haze, no refraction, no bevel.
             overlay(
@@ -1317,6 +1331,7 @@ pub fn paint_ui(
     let (title, sub) = match v.page {
         PAGE_WIDGETS => (v.tr.console_title_widgets(), v.tr.console_sub_widgets()),
         PAGE_DOCK => (v.tr.console_title_dock(), v.tr.console_sub_dock()),
+        PAGE_STATUS => (v.tr.console_title_status(), v.tr.console_sub_status()),
         PAGE_STUDIO => (v.tr.console_title_studio(), v.tr.console_sub_studio()),
         PAGE_GALLERY => (v.tr.console_title_gallery(), v.tr.console_sub_gallery()),
         _ => (v.tr.console_title_system(), v.tr.console_sub_system()),
@@ -1330,6 +1345,7 @@ pub fn paint_ui(
     match v.page {
         PAGE_WIDGETS => paint_widgets(pix, v, &ink, &l, xf_page, text, brand),
         PAGE_DOCK => paint_dock_page(pix, v, &ink, &l, xf_page, text, brand),
+        PAGE_STATUS => paint_status_page(pix, v, &ink, &l, xf_page, text),
         PAGE_STUDIO => paint_studio(pix, v, &ink, &l, xf_page, text),
         PAGE_GALLERY => paint_gallery(pix, v, &ink, text),
         _ => paint_system(pix, v, &ink, &l, xf_page, text, brand),
@@ -1650,8 +1666,9 @@ fn draw_nav_icon(pix: &mut Pixmap, idx: usize, cx: f32, cy: f32, size: f32, colo
     let icon = match idx {
         0 => UiIcon::LayoutGrid,
         1 => UiIcon::PanelBottom,
-        2 => UiIcon::Palette,
-        3 => UiIcon::SunMoon,
+        2 => UiIcon::Wifi,
+        3 => UiIcon::Palette,
+        4 => UiIcon::SunMoon,
         _ => UiIcon::AppWindow,
     };
     ui_icons::draw(pix, icon, cx, cy, size, color, Transform::identity());
@@ -2144,6 +2161,77 @@ fn target_sub(target: &str) -> String {
 // ---- page 2: appearance ------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
+fn paint_status_page(
+    pix: &mut Pixmap,
+    v: &ConsoleView,
+    ink: &Ink,
+    l: &Layout,
+    xf: Transform,
+    text: &mut TextSystem,
+) {
+    // ---- reveal hot zone
+    text_at(pix, text, xf, v.tr.status_trigger_title(), MX0, 94.0, 0, FontId::Bold, 14.0, ink.sec);
+    let tc: R4 = (MX0, 110.0, CW, 76.0);
+    card(pix, tc, 8.0, ink.card, ink.border, xf);
+    text_at(pix, text, xf, v.tr.status_trigger_name_title(), tc.0 + 22.0, tc.1 + 26.0, 0, FontId::Bold, 14.5, ink.pri);
+    text_at(pix, text, xf, v.tr.status_trigger_desc(), tc.0 + 22.0, tc.1 + 50.0, 0, FontId::Regular, 12.0, ink.sec);
+    let trig_labels: Vec<&str> = (0..4).map(|i| v.tr.status_trigger_name(i)).collect();
+    let hov_trig = match v.hover {
+        ConsoleHit::StatusTriggerCell(i) => Some(i),
+        _ => None,
+    };
+    paint_segmented(pix, text, xf, l.status_trigger_seg, &trig_labels, v.fx.trigger_t, hov_trig, ink);
+
+    // ---- items card (two columns × six rows)
+    text_at(pix, text, xf, v.tr.status_items_title(), MX0, 202.0, 0, FontId::Bold, 14.0, ink.sec);
+    let grid: R4 = (MX0, 218.0, CW, 342.0);
+    card(pix, grid, 8.0, ink.card, ink.border, xf);
+    fill_rrect(
+        pix,
+        MX0 + CW * 0.5,
+        grid.1 + 12.0,
+        1.0,
+        grid.3 - 24.0,
+        0.0,
+        &solid_paint(ink.divider),
+        xf,
+    );
+    for (i, row) in l.status_toggles.iter().enumerate() {
+        let hov = v.fx.h_status_toggle[i].clamp(0.0, 1.0);
+        if hov > 0.01 {
+            fill_rect_r(
+                pix,
+                (row.0 + 2.0, row.1 + 2.0, row.2 - 4.0, row.3 - 4.0),
+                6.0,
+                ink.hover.fade(hov * 0.55),
+                xf,
+            );
+        }
+        if i % 6 > 0 {
+            fill_rrect(
+                pix,
+                row.0 + 18.0,
+                row.1,
+                row.2 - 36.0,
+                1.0,
+                0.0,
+                &solid_paint(ink.divider),
+                xf,
+            );
+        }
+        text_at(pix, text, xf, v.tr.status_row_title(i), row.0 + 22.0, row.1 + 21.0, 0, FontId::Bold, 13.5, ink.pri);
+        text_at(pix, text, xf, v.tr.status_row_desc(i), row.0 + 22.0, row.1 + 39.0, 0, FontId::Regular, 11.5, ink.sec);
+        let tr_r: R4 = (
+            row.0 + row.2 - 18.0 - TOGGLE_W,
+            cy_of(*row) - TOGGLE_H * 0.5,
+            TOGGLE_W,
+            TOGGLE_H,
+        );
+        paint_toggle(pix, tr_r, v.fx.status_toggle[i], v.fx.h_status_toggle[i], ink, xf);
+    }
+    text_at(pix, text, xf, v.tr.status_footer_hint(), MX0, 582.0, 0, FontId::Regular, 12.0, ink.sec);
+}
+
 fn paint_studio(
     pix: &mut Pixmap,
     v: &ConsoleView,
@@ -2779,7 +2867,10 @@ mod tests {
                 swatch_t: 1.0,
                 h_swatch: [1.0; 6],
                 style_t: 1.0,
-                h_style: [1.0; 3],
+                h_style: [1.0; STYLE_N],
+                status_toggle: [1.0; STATUS_TOGGLE_COUNT],
+                h_status_toggle: [1.0; STATUS_TOGGLE_COUNT],
+                trigger_t: 2.0,
                 slider: [0.5; SLIDER_COUNT],
                 h_slider: [1.0; SLIDER_COUNT],
                 dock_slider: [0.5; DOCK_SLIDER_COUNT],
@@ -2861,6 +2952,34 @@ mod tests {
                     paint_ui(&mut ui, &v, &theme, &mut text, None);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn status_page_hit_testing_matches_layout() {
+        let l = layout(0);
+        assert_eq!(nav_page(NAV_STATUS), PAGE_STATUS);
+        for i in 0..4 {
+            let x = l.status_trigger_seg.0
+                + l.status_trigger_seg.2 / 4.0 * (i as f32 + 0.5);
+            assert_eq!(
+                hit_test(PAGE_STATUS, x, cy_of(l.status_trigger_seg), 0, 0),
+                ConsoleHit::StatusTriggerCell(i)
+            );
+        }
+        for (i, r) in l.status_toggles.iter().enumerate() {
+            assert_eq!(
+                hit_test(PAGE_STATUS, cx_of(*r), cy_of(*r), 0, 0),
+                ConsoleHit::StatusToggle(i)
+            );
+        }
+        // Each status toggle maps to its own Settings field.
+        let mut s = Settings::default();
+        for i in 0..STATUS_TOGGLE_COUNT {
+            set_status_toggle(&mut s, i, false);
+            assert!(!status_toggle_bool(&s, i), "toggle {i} off");
+            set_status_toggle(&mut s, i, true);
+            assert!(status_toggle_bool(&s, i), "toggle {i} on");
         }
     }
 }

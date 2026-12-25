@@ -28,17 +28,12 @@
      ------------------------------------------------------------ */
   const STYLES = {
     crystal: {
-      sat: 175, bright: 1.00, aurora: .14,
+      sat: 175, bright: 1.00,
       dark:  { a: .16, b: .05, c: .10, base: [6, 24, 20, .11], rim: .52 },
       light: { a: .52, b: .30, c: .42, base: [255, 255, 255, .30], rim: .84 }
     },
-    aurora: {
-      sat: 205, bright: 1.03, aurora: .62,
-      dark:  { a: .18, b: .06, c: .12, base: [5, 22, 26, .16], rim: .76 },
-      light: { a: .46, b: .26, c: .38, base: [244, 250, 255, .27], rim: .92 }
-    },
     mist: {
-      sat: 118, bright: 1.07, aurora: .035,
+      sat: 118, bright: 1.07,
       dark:  { a: .33, b: .20, c: .26, base: [10, 28, 26, .23], rim: .48 },
       light: { a: .66, b: .46, c: .56, base: [255, 255, 255, .44], rim: .72 }
     }
@@ -90,7 +85,6 @@
     root.style.setProperty('--glass-c', c.toFixed(3));
     root.style.setProperty('--glass-base', `rgba(${pal.base[0]}, ${pal.base[1]}, ${pal.base[2]}, ${baseA.toFixed(3)})`);
     root.style.setProperty('--rim-a', state.rim ? pal.rim.toFixed(2) : '0');
-    root.style.setProperty('--aurora-op', (eff === 'light' ? preset.aurora * .32 : preset.aurora).toFixed(3));
 
     const sat = preset.sat * (0.72 + 0.28 * refr);
     root.style.setProperty('--style-sat', sat.toFixed(0) + '%');
@@ -588,7 +582,7 @@
      Boot
      ------------------------------------------------------------ */
   // Optional preview parameters (handy for sharing a specific look):
-  // ?style=aurora&theme=light&accent=5CC8FF&cc=1&view=appearance
+  // ?style=mist&theme=light&accent=5CC8FF&cc=1&view=appearance
   const qs = new URLSearchParams(location.search);
   if (qs.has('style') && STYLES[qs.get('style')]) state.style = qs.get('style');
   if (qs.has('theme') && ['auto', 'light', 'dark'].includes(qs.get('theme'))) state.theme = qs.get('theme');
