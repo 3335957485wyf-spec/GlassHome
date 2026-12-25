@@ -191,6 +191,12 @@ pub fn load_thumbnail(path: &str, px: u32) -> Option<Pixmap> {
 }
 
 /// Converts an HICON (32-bit colour + alpha) into a premultiplied pixmap.
+/// Public for the tray host, which copies `Shell_NotifyIcon` bitmaps on its
+/// own thread before forwarding the call to Explorer.
+pub fn hicon_to_pixmap_pub(hicon: HICON) -> Option<Pixmap> {
+    hicon_to_pixmap(hicon)
+}
+
 fn hicon_to_pixmap(hicon: HICON) -> Option<Pixmap> {
     let mut info = ICONINFO::default();
     unsafe {

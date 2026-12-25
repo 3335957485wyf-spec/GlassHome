@@ -19,6 +19,7 @@ pub mod taskbar;
 pub mod tz;
 pub mod weather;
 pub mod tray;
+pub mod tray_host;
 pub mod tray_icons;
 pub mod win;
 pub mod window_list;

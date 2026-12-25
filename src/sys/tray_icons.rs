@@ -29,6 +29,9 @@ pub struct TrayAppEntry {
     /// Expanded, lower-cased executable path.
     pub exe: String,
     pub icon: Option<Pixmap>,
+    /// Present for icons received through our `Shell_TrayWnd` tray host; the
+    /// key addresses the live app icon for native callback clicks.
+    pub host_key: Option<String>,
 }
 
 fn close(key: HKEY) {
@@ -165,6 +168,11 @@ pub fn expand_executable_path(raw: &str) -> String {
     p
 }
 
+/// First non-empty tooltip line (or the executable stem) as a short label.
+pub fn friendly_name_from_tip(tooltip: &str, exe: &str) -> String {
+    friendly_name(tooltip, exe)
+}
+
 fn friendly_name(tooltip: &str, exe: &str) -> String {
     let line = tooltip
         .lines()
@@ -283,7 +291,12 @@ pub fn list_hidden_tray_apps() -> Vec<TrayAppEntry> {
             } else {
                 appicon::load_icon(&exe)
             };
-            TrayAppEntry { name, exe, icon }
+            TrayAppEntry {
+                name,
+                exe,
+                icon,
+                host_key: None,
+            }
         })
         .collect();
     entries.sort_by(|a, b| {

@@ -432,6 +432,9 @@ pub struct Settings {
     /// Status bar items (system-tray style controls).
     #[serde(default = "default_true")]
     pub status_start: bool,
+    /// Atrium-style Launchpad button (opens the application library).
+    #[serde(default = "default_true")]
+    pub status_launchpad: bool,
     #[serde(default = "default_true")]
     pub status_search: bool,
     #[serde(default = "default_true")]
@@ -549,6 +552,7 @@ impl Default for Settings {
             top_bar_fullscreen_mode: TopBarFullscreenMode::AutoHide,
             top_bar_trigger: TopBarTrigger::Right,
             status_start: true,
+            status_launchpad: true,
             status_search: true,
             status_weather: true,
             status_task: true,

@@ -27,6 +27,8 @@ pub const STACK_HELPER_CLASS: PCWSTR = w!("RecycleGlassStackHelper");
 pub const EDIT_HOST_CLASS: PCWSTR = w!("RecycleGlassDeskEditHost");
 /// Window class of the click-through glowing snap-target hint popup.
 pub const HINT_CLASS: PCWSTR = w!("RecycleGlassSnapHint");
+/// Window class of the Atrium-style custom Start menu.
+pub const START_CLASS: PCWSTR = w!("RecycleGlassStartMenu");
 
 pub fn module_instance() -> HINSTANCE {
     unsafe { GetModuleHandleW(None).map(|m| m.into()).unwrap_or_default() }

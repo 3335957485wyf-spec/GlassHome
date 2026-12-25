@@ -3,7 +3,7 @@
 //! loop. Input, worker events and the frame timer all funnel into [`App::tick`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -60,6 +60,7 @@ use crate::render::control_center::{
 use crate::render::dock_preview;
 use crate::render::launcher::{self, EntryRef, LauncherView};
 use crate::render::menu::{self, MenuIcon, MenuItem};
+use crate::render::start_menu::{self, StartApp, StartHit};
 use crate::render::status_bar::{self, TopBarData, TopBarHit};
 use crate::render::top_panels::{self, PanelData, PanelHit, PanelKind, PanelNotice};
 use crate::render::tray_panel;
@@ -83,7 +84,7 @@ use crate::sys::weather;
 use crate::sys::win::{
     self, LayeredSurface, CARD_CLASS, CONSOLE_CLASS, DESKTOP_WIDGET_CLASS, DOCK_CLASS,
     EDIT_HOST_CLASS, HINT_CLASS, LAUNCHER_CLASS, MENU_CLASS, OWNER_CLASS, PREVIEW_CLASS,
-    CONTROL_CLASS, STACK_HELPER_CLASS, STATUS_CLASS, SWITCHER_CLASS, TOP_PANEL_CLASS,
+    CONTROL_CLASS, STACK_HELPER_CLASS, START_CLASS, STATUS_CLASS, SWITCHER_CLASS, TOP_PANEL_CLASS,
     TRAY_PANEL_CLASS, Z_NOTOPMOST, Z_TOPMOST,
 };
 use crate::sys::window_list::{self, WindowInfo, WindowSnapshot, WindowWatcher};
@@ -834,6 +835,32 @@ struct TrayPanelState {
     closing: bool,
 }
 
+/// Lightweight snapshot for the Start menu's bottom capsule.
+struct NetStartInfo {
+    wifi_connected: bool,
+    battery_pct: Option<i32>,
+    battery_charging: bool,
+}
+
+/// Atrium-style custom Start menu: a glass panel + bottom capsule window,
+/// with a native EDIT overlay for IME-friendly search.
+struct StartMenuState {
+    hwnd: HWND,
+    edit: HWND,
+    edit_font: HFONT,
+    edit_brush: HBRUSH,
+    win: Win,
+    pos: (i32, i32),
+    size: (u32, u32),
+    apps: Vec<StartApp>,
+    icons: HashMap<String, Option<IconImage>>,
+    view: start_menu::StartView,
+    layout: start_menu::StartLayout,
+    closing: bool,
+    fade: f32,
+    dirty: bool,
+}
+
 
 /// Transient window switcher overlay (Alt+`; Windows Alt+Tab stays native).
 struct SwitcherState {
@@ -1297,6 +1324,16 @@ pub struct App {
     tray_capture_at: Option<Instant>,
     /// (display name, executable path) of the tray tile whose context menu is open.
     tray_menu_target: Option<(String, String)>,
+    /// Hidden Shell_TrayWnd host receiving app notification icons directly.
+    tray_host: Option<crate::sys::tray_host::TrayHost>,
+    tray_host_gen: u64,
+    /// Atrium-style custom Start menu opened from the top bar / Windows key.
+    start_menu: Option<StartMenuState>,
+    start_plane: Option<Plane>,
+    start_blur: BlurCache,
+    start_capture_at: Option<Instant>,
+    start_icons_rx: Option<std::sync::mpsc::Receiver<(String, Option<IconImage>)>>,
+    start_btn_down: bool,
     /// View index of the app-library tile whose context menu is open.
     launcher_menu_idx: Option<usize>,
     /// Global-hotkey window switcher overlay and its icon cache.
@@ -1615,6 +1652,14 @@ impl App {
             tray_blur: BlurCache::default(),
             tray_capture_at: None,
             tray_menu_target: None,
+            tray_host: crate::sys::tray_host::TrayHost::start(),
+            tray_host_gen: 0,
+            start_menu: None,
+            start_plane: None,
+            start_blur: BlurCache::default(),
+            start_capture_at: None,
+            start_icons_rx: None,
+            start_btn_down: false,
             launcher_menu_idx: None,
             switcher: None,
             switcher_icons: HashMap::new(),
@@ -1692,6 +1737,7 @@ impl App {
         win::register_class(SWITCHER_CLASS, switcher_proc);
         win::register_class(CONTROL_CLASS, control_center_proc);
         win::register_class(TRAY_PANEL_CLASS, tray_panel_proc);
+        win::register_class(START_CLASS, start_menu_proc);
 
         // Hidden owner window: tray icon + menu host.
         let owner_title = crate::sys::to_wide("Glass Home");
@@ -5106,6 +5152,39 @@ impl App {
                 self.tray_capture_at = None;
             }
         }
+        if self.start_capture_at.is_some_and(|at| Instant::now() >= at) {
+            if self.start_menu.as_ref().is_some_and(|s| !s.closing) {
+                self.finish_start_capture();
+            } else {
+                self.start_capture_at = None;
+            }
+        }
+        if let Some(rx) = &self.start_icons_rx {
+            while let Ok((target, icon)) = rx.try_recv() {
+                if let Some(st) = self.start_menu.as_mut() {
+                    st.icons.insert(target, icon);
+                    st.dirty = true;
+                }
+            }
+        }
+        let mut start_render = false;
+        let mut start_destroy = false;
+        if let Some(st) = self.start_menu.as_mut() {
+            if st.closing {
+                st.fade = (st.fade - dt * 9.0).max(0.0);
+                st.win.set_opacity(st.fade);
+                if st.fade <= 0.0 {
+                    start_destroy = true;
+                }
+            } else if st.dirty && self.start_capture_at.is_none() {
+                start_render = true;
+            }
+        }
+        if start_render {
+            self.render_start_now();
+        } else if start_destroy {
+            self.destroy_start_menu();
+        }
         if self
             .status_capture_at
             .is_some_and(|at| Instant::now() >= at)
@@ -5770,6 +5849,8 @@ impl App {
         if esc && !self.esc_was_down {
             if self.menu.as_ref().is_some_and(|m| !m.closing) {
                 self.close_menu();
+            } else if self.start_menu.as_ref().is_some_and(|s| !s.closing) {
+                self.close_start_menu();
             } else if self.tray_panel.as_ref().is_some_and(|t| !t.closing) {
                 self.close_tray_panel();
             } else if self.top_panel.as_ref().is_some_and(|p| !p.closing) {
@@ -17106,6 +17187,7 @@ impl App {
             english: en,
             tasks,
             show_start: self.cfg.status_start,
+            show_launchpad: self.cfg.status_launchpad,
             show_search: self.cfg.status_search,
             show_weather: self.cfg.status_weather,
             show_task: self.cfg.status_task,
@@ -17422,11 +17504,18 @@ impl App {
                     self.close_tray_panel();
                     self.close_control_center();
                     self.close_top_panel();
-                    crate::sys::quick_actions::open_start_menu();
-                } else if hit == TopBarHit::Search {
+                    if self.start_menu.as_ref().is_some_and(|s| !s.closing) {
+                        self.close_start_menu();
+                    } else {
+                        self.open_start_menu();
+                    }
+                } else if hit == TopBarHit::Launchpad || hit == TopBarHit::Search {
                     self.close_tray_panel();
                     self.close_control_center();
                     self.close_top_panel();
+                    if self.start_menu.as_ref().is_some_and(|s| !s.closing) {
+                        self.close_start_menu();
+                    }
                     self.open_launcher();
                 } else if hit == TopBarHit::Wifi || hit == TopBarHit::Bluetooth {
                     self.close_tray_panel();
@@ -17470,6 +17559,7 @@ impl App {
                         TopBarHit::Control
                         | TopBarHit::Tray
                         | TopBarHit::Start
+                        | TopBarHit::Launchpad
                         | TopBarHit::Search
                         | TopBarHit::Wifi
                         | TopBarHit::Bluetooth
@@ -17481,7 +17571,813 @@ impl App {
         }
     }
 
+    // -- Atrium-style custom Start menu ------------------------------------
+
+    /// Start menu app list: built-ins first, then the user's Dock pins in
+    /// order, then every Start-Menu application (duplicates removed). This is
+    /// the same catalog the app library and tray host use.
+    fn start_build_apps(&mut self) -> Vec<StartApp> {
+        let tr = self.tr;
+        let mut apps: Vec<StartApp> = vec![
+            StartApp {
+                name: tr.dock_recycle().to_string(),
+                target: "shell:RecycleBinFolder".into(),
+            },
+            StartApp {
+                name: tr.dock_this_pc().to_string(),
+                target: "shell:MyComputerFolder".into(),
+            },
+            StartApp {
+                name: tr.dock_settings().to_string(),
+                target: "ms-settings:".into(),
+            },
+        ];
+        let mut seen_targets: Vec<String> = apps
+            .iter()
+            .map(|a| a.target.to_ascii_lowercase())
+            .collect();
+        let mut seen_names: Vec<String> = apps
+            .iter()
+            .map(|a| a.name.to_lowercase())
+            .collect();
+        for (name, path) in start_menu_cached() {
+            let low = name.to_lowercase();
+            let tlow = path.to_ascii_lowercase();
+            if low.contains("recycleglass")
+                || low.contains("glass home")
+                || low.contains("glasshome")
+                || seen_names.contains(&low)
+                || seen_targets.contains(&tlow)
+            {
+                continue;
+            }
+            seen_names.push(low);
+            seen_targets.push(tlow);
+            apps.push(StartApp {
+                name,
+                target: path,
+            });
+        }
+        // Move the user's pinned Dock apps to the front of the first page.
+        let pins = self.cfg.dock_items.clone();
+        let mut pinned: Vec<StartApp> = Vec::new();
+        for item in pins {
+            let t = item.target.trim();
+            if t.is_empty() || t.to_ascii_lowercase().starts_with("rg:") {
+                continue;
+            }
+            let tlow = t.to_ascii_lowercase();
+            if let Some(pos) = apps
+                .iter()
+                .position(|a| a.target.to_ascii_lowercase() == tlow)
+            {
+                let a = apps.remove(pos);
+                if !pinned
+                    .iter()
+                    .any(|p| p.target.eq_ignore_ascii_case(&a.target))
+                {
+                    pinned.push(a);
+                }
+            } else if !pinned
+                .iter()
+                .any(|p| p.target.eq_ignore_ascii_case(t))
+            {
+                let name = item
+                    .name
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        Path::new(t)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(t)
+                            .to_string()
+                    });
+                pinned.push(StartApp {
+                    name,
+                    target: t.to_string(),
+                });
+            }
+        }
+        pinned.extend(apps);
+        pinned
+    }
+
+    fn start_refilter(&mut self) {
+        let Some(st) = &mut self.start_menu else {
+            return;
+        };
+        let q = st.view.query.trim().to_lowercase();
+        let apps = &st.apps;
+        let filtered: Vec<usize> = apps
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                q.is_empty()
+                    || a.name.to_lowercase().contains(&q)
+                    || a.target.to_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let mut list_order = filtered.clone();
+        if st.view.all_apps {
+            list_order.sort_by(|&a, &b| {
+                apps[a]
+                    .name
+                    .to_lowercase()
+                    .cmp(&apps[b].name.to_lowercase())
+            });
+        }
+        st.view.filtered = filtered;
+        st.view.list_order = list_order;
+        st.view.page = 0;
+        st.view.scroll = 0.0;
+        st.layout = start_menu::layout(&st.view);
+        st.dirty = true;
+    }
+
+    fn open_start_menu(&mut self) {
+        self.destroy_start_menu();
+        self.destroy_tray_panel();
+        self.destroy_control_center();
+        self.destroy_top_panel();
+        self.destroy_menu();
+        self.close_launcher();
+        if !self.cfg.top_bar {
+            return;
+        }
+        let Some(sb) = self.status_bar.as_ref() else {
+            return;
+        };
+        let (sbx, sby, sbh) = (sb.pos.0, sb.pos.1, sb.size.1 as i32);
+        let s = self.scale.max(0.1);
+        let w = (start_menu::PANEL_W * s).round().max(200.0) as u32;
+        let h = (start_menu::TOTAL_H * s).round().max(200.0) as u32;
+        let bar = status_bar::layout(&self.status_data, self.status_width_logical, &mut self.text);
+        let block = bar.start;
+        let (vx, vy, vw, vh) = crate::glass::capture::virtual_screen();
+        let wa = work_area_near(vx + vw / 2, vy + vh / 2);
+        let left = if block[2] > 0.0 {
+            sbx + (block[0] * s).round() as i32 - (18.0 * s).round() as i32
+        } else {
+            sbx + (12.0 * s).round() as i32
+        };
+        let x = left.clamp(wa.left + 6, (wa.right - 6 - w as i32).max(wa.left + 6));
+        let y = (sby + sbh + (6.0 * s).round() as i32)
+            .min((wa.bottom - h as i32 - 6).max(wa.top + 4));
+
+        let apps = self.start_build_apps();
+        let en = !self.tr.zh;
+        let dark = self.theme.theme.is_dark();
+        let (bg, fg, cue_col) = if dark {
+            (0x002B2422u32, 0x00F5F5F5u32, 0x00A8A6A0u32)
+        } else {
+            (0x00FFFFFFu32, 0x002E2017u32, 0x00807A74u32)
+        };
+        let title = crate::sys::to_wide("Glass Home Start");
+        let ptr: *mut App = self;
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                START_CLASS,
+                PCWSTR(title.as_ptr()),
+                WS_POPUP,
+                x,
+                y,
+                w as i32,
+                h as i32,
+                None,
+                None,
+                win::module_instance(),
+                Some(ptr.cast()),
+            )
+        }
+        .ok();
+        let Some(hwnd) = hwnd else {
+            crate::log_info!("start: create window failed");
+            return;
+        };
+        let Some(mut win) = Win::attach(hwnd, w, h) else {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            };
+            return;
+        };
+        win.pos = (x, y);
+        win::resize_window(hwnd, x, y, w as i32, h as i32, Some(Z_TOPMOST));
+        // Native single-line EDIT inside the search pill: IME composition,
+        // caret blinking and selection come for free; Enter/Esc/wheel are
+        // forwarded by the shared edit subclass.
+        let edit = unsafe {
+            let empty = crate::sys::to_wide("");
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                windows::core::w!("EDIT"),
+                PCWSTR(empty.as_ptr()),
+                WS_POPUP | WINDOW_STYLE((ES_AUTOHSCROLL | ES_LEFT) as u32),
+                x + ((start_menu::EDIT_X) * s).round() as i32,
+                y + ((start_menu::EDIT_Y) * s).round() as i32,
+                (start_menu::EDIT_W * s).round() as i32,
+                (start_menu::EDIT_H * s).round() as i32,
+                HWND(hwnd.0),
+                None,
+                win::module_instance(),
+                None,
+            )
+        }
+        .ok();
+        let Some(edit) = edit else {
+            crate::log_info!("start: edit creation failed");
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            };
+            return;
+        };
+        let edit_font = unsafe {
+            let face = crate::sys::to_wide("MiSans");
+            CreateFontW(
+                -((15.5 * s).round() as i32),
+                0,
+                0,
+                0,
+                FW_NORMAL.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                CLEARTYPE_QUALITY.0 as u32,
+                DEFAULT_PITCH.0 as u32 | FF_DONTCARE.0 as u32,
+                PCWSTR(face.as_ptr()),
+            )
+        };
+        let edit_brush = unsafe { CreateSolidBrush(COLORREF(bg)) };
+        unsafe {
+            let old = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as usize as isize);
+            EDIT_OLD_PROC.store(old, Ordering::Relaxed);
+            EDIT_OWNER.store(hwnd.0 as isize, Ordering::Relaxed);
+            EDIT_BRUSH.store(edit_brush.0 as isize, Ordering::Relaxed);
+            EDIT_BG.store(bg, Ordering::Relaxed);
+            EDIT_FG.store(fg, Ordering::Relaxed);
+            EDIT_CUE_COLOR.store(cue_col, Ordering::Relaxed);
+            EDIT_RENAME.store(false, Ordering::Relaxed);
+            let cue_text = if en { "Search apps" } else { "搜索应用" };
+            let cue: &'static [u16] =
+                Box::leak(crate::sys::to_wide(cue_text).into_boxed_slice());
+            EDIT_CUE.store(cue.as_ptr() as isize, Ordering::Relaxed);
+            let _ = SendMessageW(edit, WM_SETFONT, WPARAM(edit_font.0 as usize), LPARAM(1));
+        }
+        // Extract icons on a background thread; tiles show a clean letter
+        // placeholder until each result streams in.
+        let (icon_tx, icon_rx) = channel::<(String, Option<IconImage>)>();
+        let targets: Vec<String> = apps.iter().map(|a| a.target.clone()).collect();
+        let _ = std::thread::Builder::new()
+            .name("rg-start-icons".into())
+            .spawn(move || {
+                for target in targets {
+                    let icon = appicon::load_icon(&target)
+                        .filter(appicon::icon_is_usable)
+                        .map(|pm| IconImage::new_capped(pm, 128));
+                    if icon_tx.send((target, icon)).is_err() {
+                        break;
+                    }
+                }
+            });
+        self.start_icons_rx = Some(icon_rx);
+        let user_name = std::env::var("USERNAME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "User".into());
+        let data = self.build_status_data_net();
+        let filtered: Vec<usize> = (0..apps.len()).collect();
+        let mut list_order = filtered.clone();
+        list_order.sort_by(|&a, &b| {
+            apps[a]
+                .name
+                .to_lowercase()
+                .cmp(&apps[b].name.to_lowercase())
+        });
+        let view = start_menu::StartView {
+            apps: apps.clone(),
+            filtered,
+            list_order,
+            query: String::new(),
+            all_apps: false,
+            page: 0,
+            scroll: 0.0,
+            english: en,
+            hover: StartHit::None,
+            power_open: false,
+            user_name,
+            wifi_on: data.wifi_connected,
+            muted: quick_actions::is_muted().unwrap_or(false),
+            battery_pct: data.battery_pct,
+            battery_charging: data.battery_charging,
+        };
+        let layout = start_menu::layout(&view);
+        self.start_menu = Some(StartMenuState {
+            hwnd,
+            edit,
+            edit_font,
+            edit_brush,
+            win,
+            pos: (x, y),
+            size: (w, h),
+            apps,
+            icons: HashMap::new(),
+            view,
+            layout,
+            closing: false,
+            fade: 1.0,
+            dirty: true,
+        });
+        self.start_plane = None;
+        self.start_blur = BlurCache::default();
+        self.start_capture_at = Some(Instant::now() + Duration::from_millis(24));
+    }
+
+    /// (wifi_connected, volume, muted, battery_pct, battery_charging) snapshot
+    /// for the Start capsule without mutating the whole status bar.
+    fn build_status_data_net(&mut self) -> NetStartInfo {
+        let net = self.netinfo.snapshot();
+        let battery_present = self.desk_world.status.battery
+            && self.desk_world.status.battery_percent >= 0;
+        NetStartInfo {
+            wifi_connected: net.wifi_connected,
+            battery_pct: battery_present.then(|| self.desk_world.status.battery_percent.clamp(0, 100)),
+            battery_charging: self.desk_world.status.charging,
+        }
+    }
+
+    fn close_start_menu(&mut self) {
+        if let Some(st) = self.start_menu.as_mut() {
+            st.closing = true;
+        }
+    }
+
+    fn destroy_start_menu(&mut self) {
+        self.start_capture_at = None;
+        self.start_icons_rx = None;
+        self.start_plane = None;
+        self.start_btn_down = false;
+        let Some(mut st) = self.start_menu.take() else {
+            return;
+        };
+        unsafe {
+            win::hide_window(st.edit);
+            let _ = DestroyWindow(st.edit);
+            EDIT_OWNER.store(0, Ordering::Relaxed);
+            EDIT_OLD_PROC.store(0, Ordering::Relaxed);
+            win::hide_window(st.hwnd);
+        }
+        st.win.set_opacity(0.0);
+        unsafe {
+            let _ = DestroyWindow(st.hwnd);
+            if !st.edit_font.0.is_null() {
+                let _ = DeleteObject(st.edit_font);
+            }
+            if !st.edit_brush.0.is_null() {
+                let _ = DeleteObject(st.edit_brush);
+            }
+        }
+    }
+
+    fn finish_start_capture(&mut self) {
+        self.start_capture_at = None;
+        let Some((pos, size, hwnd, edit)) = self
+            .start_menu
+            .as_ref()
+            .map(|s| (s.pos, s.size, s.hwnd, s.edit))
+        else {
+            return;
+        };
+        let rect = self.plane_rect(pos.0, pos.1, size.0, size.1);
+        let mut px = Vec::new();
+        self.start_plane = None;
+        if self.sync_cap.as_mut().is_some_and(|cap| {
+            cap.grab(rect.0, rect.1, rect.2 as usize, rect.3 as usize, &mut px)
+        }) {
+            self.sync_gen = self.sync_gen.wrapping_add(1);
+            self.start_plane = Some(Plane {
+                w: rect.2 as usize,
+                h: rect.3 as usize,
+                x: rect.0,
+                y: rect.1,
+                px,
+                gen: self.sync_gen,
+            });
+        }
+        self.render_start_now();
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // Same reveal as the app library: hand keyboard focus directly to
+            // the popup EDIT so it becomes the active window and typing works
+            // immediately (clicking the panel later re-focuses it via
+            // WM_ACTIVATE / WM_APP_REFOCUS_EDIT).
+            let _ = ShowWindow(edit, SW_SHOWNA);
+            let _ = SetWindowPos(
+                edit,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            // Make the EDIT itself the active window so keyboard and IME input
+            // land in the search field straight away.
+            let _ = SetForegroundWindow(edit);
+            let _ = SetFocus(edit);
+        }
+    }
+
+    fn render_start_now(&mut self) {
+        let theme = self.theme.theme.clone();
+        let scale = self.scale.max(0.1);
+        // A touch more tint than the bare desktop widgets so the Start menu's
+        // dense labels stay legible over colourful wallpapers; the glass style,
+        // blur radius and refraction are the same as the rest of the app.
+        let material = (self.cfg.widget_material + 0.24).min(1.0);
+        let refraction = self.cfg.refraction;
+        let glass_style = self.cfg.glass;
+        let sigma = blur_sigma(self.cfg.widget_blur, self.cfg.glass, scale);
+        let sharp = crate::glass::blur::boxes_for_gauss(sigma) == [0, 0, 0];
+        let plane_owned = self.start_plane.take();
+        let mut blur_cache = std::mem::take(&mut self.start_blur);
+        let (blurred_ref, bw, bh, bk) = match plane_owned.as_ref() {
+            Some(p) => {
+                let (b, (w, h), k) = blur_cache.get(p, sigma);
+                (Some(b), w, h, k)
+            }
+            None => (None, 0, 0, 1.0),
+        };
+        let mut content_theme = theme.clone();
+        if let Some(p) = plane_owned.as_ref() {
+            // Light crystal glass over a bright wallpaper is still a bright
+            // surface: keep dark ink in the light theme instead of letting the
+            // raw wallpaper luminance flip the Start menu to pale text.
+            let pol = plane_ink_polarity(p);
+            let ink = crate::widgets::Pal::for_ink(if theme.is_dark() { pol } else { pol.min(0.22) });
+            content_theme.pal.ink = ink.text;
+            content_theme.pal.ink2 = ink.sub;
+            content_theme.pal.ink3 = ink.faint;
+        }
+        let Some(st) = self.start_menu.as_mut() else {
+            self.start_plane = plane_owned;
+            self.start_blur = blur_cache;
+            return;
+        };
+        let pw = st.win.size.0 as f32;
+        st.win.pix.data_mut().fill(0);
+        let glass = |shape: crate::render::glass_fx::Shape, composite: bool| {
+            crate::render::glass_fx::GlassSpec {
+                win_x: st.win.pos.0,
+                win_y: st.win.pos.1,
+                shape,
+                plane: plane_owned.as_ref(),
+                blurred: blurred_ref,
+                blur_w: bw,
+                blur_h: bh,
+                blur_k: bk,
+                scale,
+                dark: theme.dark_mix,
+                pal: &content_theme.pal,
+                accent_from: theme.accent.from,
+                accent_to: theme.accent.to,
+                style: glass_style,
+                material,
+                refraction,
+                time: self.time,
+                // Opaque glass for the Start menu: the GDI backdrop grab does
+                // not include GPU DirectComposition desktop widgets, so any
+                // sub-1.0 surface alpha would let those widgets bleed through
+                // sharply. With alpha 1.0 the panel shows only the (blurred)
+                // glass result and covers whatever is underneath cleanly.
+                surface_alpha: 1.0,
+                frost_boost: 0.04,
+                glow: theme.accent.solid.with_a(0.0),
+                shadow: 0.0,
+                hover: 0.0,
+                composite,
+                sharp_backdrop: sharp || blurred_ref.is_none(),
+            }
+        };
+        let panel = crate::render::glass_fx::Shape {
+            x: 0.0,
+            y: 0.0,
+            w: pw,
+            h: start_menu::PANEL_H * scale,
+            r: start_menu::PANEL_RADIUS * scale,
+        };
+        crate::render::glass_fx::paint_glass(&mut st.win.pix, &glass(panel, false));
+        let capsule = crate::render::glass_fx::Shape {
+            x: 0.0,
+            y: start_menu::CAPSULE_Y * scale,
+            w: pw,
+            h: start_menu::CAPSULE_H * scale,
+            r: start_menu::CAPSULE_RADIUS * scale,
+        };
+        crate::render::glass_fx::paint_glass(&mut st.win.pix, &glass(capsule, true));
+        st.layout = start_menu::layout(&st.view);
+        start_menu::paint_content(
+            &mut st.win.pix,
+            &st.view,
+            &st.layout,
+            &st.icons,
+            &content_theme,
+            &mut self.text,
+            scale,
+        );
+        let _ = st.win.present();
+        st.dirty = false;
+        self.start_plane = plane_owned;
+        self.start_blur = blur_cache;
+    }
+
+    fn on_start_mouse(&mut self, msg: u32, lp: LPARAM, wp: WPARAM) {
+        if self.start_menu.as_ref().is_none_or(|s| s.closing) {
+            return;
+        }
+        let s = self.scale.max(0.1);
+        match msg {
+            WM_MOUSEMOVE => {
+                let x = (lp.0 & 0xFFFF) as i16 as i32;
+                let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+                let (lx, ly) = (x as f32 / s, y as f32 / s);
+                let hit = match self.start_menu.as_ref() {
+                    Some(st) => start_menu::hit_test(&st.view, &st.layout, lx, ly),
+                    None => StartHit::None,
+                };
+                let changed = self.start_menu.as_ref().is_some_and(|st| st.view.hover != hit);
+                if changed {
+                    if let Some(st) = self.start_menu.as_mut() {
+                        st.view.hover = hit;
+                        st.dirty = true;
+                    }
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wp.0 >> 16) & 0xFFFF) as i16;
+                self.start_wheel(delta);
+            }
+            WM_LBUTTONDOWN => {
+                self.start_btn_down = true;
+            }
+            WM_LBUTTONUP => {
+                if !self.start_btn_down {
+                    return;
+                }
+                self.start_btn_down = false;
+                let x = (lp.0 & 0xFFFF) as i16 as i32;
+                let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+                let (lx, ly) = (x as f32 / s, y as f32 / s);
+                let hit = match self.start_menu.as_ref() {
+                    Some(st) => start_menu::hit_test(&st.view, &st.layout, lx, ly),
+                    None => StartHit::None,
+                };
+                self.start_activate(hit);
+                // Hand keyboard/IME focus back to the search EDIT once the
+                // click on the glass has been processed (posting it avoids
+                // stealing the click from the panel).
+                if let Some(st) = self.start_menu.as_ref().filter(|s| !s.closing) {
+                    let _ = unsafe {
+                        PostMessageW(st.edit, WM_APP_REFOCUS_EDIT, WPARAM(0), LPARAM(0))
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start_wheel(&mut self, delta: i16) {
+        let notches = (delta as f32 / 120.0).round() as i32;
+        if notches == 0 {
+            return;
+        }
+        let Some(st) = self.start_menu.as_mut() else {
+            return;
+        };
+        if st.view.all_apps {
+            let before = st.view.scroll;
+            st.view.scroll = (st.view.scroll - notches as f32 * 64.0).clamp(0.0, st.layout.scroll_max);
+            if (st.view.scroll - before).abs() > 0.01 {
+                st.view.hover = StartHit::None;
+                st.dirty = true;
+            }
+        } else if st.layout.pages > 1 {
+            let pages = st.layout.pages as i32;
+            let cur = st.view.page as i32;
+            let next = (cur - notches).rem_euclid(pages) as usize;
+            if next != st.view.page {
+                st.view.page = next;
+                st.view.hover = StartHit::None;
+                st.layout = start_menu::layout(&st.view);
+                st.dirty = true;
+            }
+        }
+    }
+
+    fn start_activate(&mut self, hit: StartHit) {
+        if hit == StartHit::None {
+            if self.start_menu.as_ref().is_some_and(|s| s.view.power_open) {
+                if let Some(st) = self.start_menu.as_mut() {
+                    st.view.power_open = false;
+                    st.dirty = true;
+                }
+            }
+            return;
+        }
+        match hit {
+            StartHit::AllApps => {
+                if let Some(st) = self.start_menu.as_mut() {
+                    st.view.all_apps = !st.view.all_apps;
+                    st.view.scroll = 0.0;
+                    st.view.page = 0;
+                    st.view.hover = StartHit::None;
+                }
+                self.start_refilter();
+            }
+            StartHit::PageDot(i) => {
+                if let Some(st) = self.start_menu.as_mut() {
+                    st.view.page = i.min(st.layout.pages.saturating_sub(1));
+                    st.view.hover = StartHit::None;
+                    st.layout = start_menu::layout(&st.view);
+                    st.dirty = true;
+                }
+            }
+            StartHit::Tile(idx) | StartHit::ListApp(idx) => {
+                self.start_launch(idx);
+            }
+            StartHit::Power => {
+                if let Some(st) = self.start_menu.as_mut() {
+                    st.view.power_open = !st.view.power_open;
+                    st.dirty = true;
+                }
+            }
+            StartHit::PowerAction(action) => {
+                self.start_power_action(action);
+            }
+            StartHit::Tray => {
+                self.close_start_menu();
+                self.toggle_tray_panel();
+            }
+            StartHit::Wifi | StartHit::Volume | StartHit::Battery => {
+                self.close_start_menu();
+                self.toggle_control_center();
+            }
+            StartHit::Account => {
+                self.close_start_menu();
+                shell::shell_open("ms-settings:yourinfo", None);
+            }
+            StartHit::Search => {
+                if let Some(st) = self.start_menu.as_mut() {
+                    st.view.power_open = false;
+                    st.dirty = true;
+                }
+            }
+            StartHit::None => {}
+        }
+    }
+
+    fn start_launch(&mut self, idx: usize) {
+        let target = self
+            .start_menu
+            .as_ref()
+            .and_then(|s| s.apps.get(idx))
+            .map(|a| a.target.clone());
+        let Some(target) = target else { return };
+        self.close_start_menu();
+        if target == "shell:RecycleBinFolder" {
+            shell::open_bin();
+        } else if let Some(rest) = target.strip_prefix("shell:") {
+            shell::shell_open("explorer.exe", Some(rest));
+        } else {
+            shell::shell_open(&target, None);
+        }
+    }
+
+    fn start_power_action(&mut self, action: start_menu::PowerAction) {
+        use start_menu::PowerAction;
+        self.close_start_menu();
+        match action {
+            PowerAction::Lock => {
+                shell::shell_open("rundll32.exe", Some("user32.dll,LockWorkStation"));
+            }
+            PowerAction::Sleep => {
+                shell::shell_open("rundll32.exe", Some("powrprof.dll,SetSuspendState 0,1,0"));
+            }
+            PowerAction::Shutdown => {
+                shell::shell_open("shutdown.exe", Some("/s /t 0"));
+            }
+            PowerAction::Restart => {
+                shell::shell_open("shutdown.exe", Some("/r /t 0"));
+            }
+            PowerAction::SignOut => {
+                shell::shell_open("shutdown.exe", Some("/l"));
+            }
+        }
+    }
+
+    /// `WM_COMMAND` EN_CHANGE from the Start search EDIT.
+    fn start_on_text(&mut self) {
+        let Some(st) = &self.start_menu else { return };
+        let mut buf = [0u16; 128];
+        let n = unsafe { GetWindowTextW(st.edit, &mut buf) } as usize;
+        let q = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        let changed = self
+            .start_menu
+            .as_ref()
+            .is_some_and(|s| s.view.query != q);
+        if changed {
+            if let Some(st) = self.start_menu.as_mut() {
+                st.view.query = q;
+            }
+            self.start_refilter();
+        }
+    }
+
+    /// Commands forwarded by the shared EDIT subclass: 1 Esc, 2 Enter, and
+    /// `2000 + 100 + notches` for wheel scrolling.
+    fn on_start_cmd(&mut self, cmd: i32) {
+        if self.start_menu.is_none() {
+            return;
+        }
+        match cmd {
+            1 => {
+                if self.start_menu.as_ref().is_some_and(|s| s.view.power_open) {
+                    if let Some(st) = self.start_menu.as_mut() {
+                        st.view.power_open = false;
+                        st.dirty = true;
+                    }
+                } else if self.start_menu.as_ref().is_some_and(|s| !s.view.query.is_empty()) {
+                    unsafe {
+                        if let Some(st) = self.start_menu.as_ref() {
+                            let _ = SetWindowTextW(st.edit, PCWSTR(crate::sys::to_wide("").as_ptr()));
+                        }
+                    }
+                    self.start_on_text();
+                } else {
+                    self.close_start_menu();
+                }
+            }
+            2 => {
+                let first = self
+                    .start_menu
+                    .as_ref()
+                    .and_then(|s| s.view.filtered.first().copied());
+                if let Some(idx) = first {
+                    self.start_launch(idx);
+                }
+            }
+            c if c >= 2100 => self.start_wheel((((c - 2100) as f32) * 120.0) as i16),
+            _ => {}
+        }
+    }
+
     // -- custom hidden-tray panel ------------------------------------------
+
+    /// Tray icons for the panel: live icons captured by our tray host first,
+    /// then registry-discovered running apps that the host has not seen yet.
+    fn tray_entries(&mut self) -> Vec<TrayAppEntry> {
+        let mut entries: Vec<TrayAppEntry> = Vec::new();
+        let mut seen_exes: Vec<String> = Vec::new();
+        if let Some(h) = &self.tray_host {
+            if h.is_alive() {
+                for icon in h.snapshot() {
+                    let exe = icon.exe.to_ascii_lowercase();
+                    if exe.is_empty() || exe.ends_with("\\explorer.exe") {
+                        continue;
+                    }
+                    let name = tray_icons::friendly_name_from_tip(&icon.tip, &exe);
+                    let pix = icon.icon.or_else(|| appicon::load_icon(&exe));
+                    seen_exes.push(exe.clone());
+                    entries.push(TrayAppEntry {
+                        name,
+                        exe,
+                        icon: pix,
+                        host_key: Some(icon.key),
+                    });
+                }
+            }
+        }
+        // The host sees every icon registered through the shell from now on.
+        // Show only those while the host is live: every one of them answers
+        // left/right clicks with the app's own native callback/menu. The
+        // registry list is kept only as a fallback when the host has nothing
+        // (e.g. it could not start), so the panel never mixes in icons whose
+        // right-click would have to fall back to an in-app substitute menu.
+        if entries.is_empty() {
+            for e in tray_icons::list_hidden_tray_apps() {
+                if e.exe.ends_with("\\glasshome.exe") {
+                    continue;
+                }
+                if !seen_exes.iter().any(|x| x == &e.exe) {
+                    entries.push(e);
+                }
+            }
+        }
+        entries
+    }
 
     fn toggle_tray_panel(&mut self) {
         if self.tray_panel.as_ref().is_some_and(|t| !t.closing) {
@@ -17494,6 +18390,13 @@ impl App {
     /// Begins the tray panel's fade-out; `tick_popup_fades` destroys it.
     fn close_tray_panel(&mut self) {
         self.tray_panel_btn_down = false;
+        if let Some(h) = &self.tray_host {
+            h.hover(
+                None,
+                windows::Win32::Foundation::POINT::default(),
+                windows::Win32::Foundation::RECT::default(),
+            );
+        }
         if let Some(t) = self.tray_panel.as_mut() {
             t.closing = true;
         }
@@ -17556,13 +18459,22 @@ impl App {
             return;
         };
         let (sbx, sby, sbw, sbh) = (sb.pos.0, sb.pos.1, sb.size.0 as i32, sb.size.1 as i32);
-        let entries = tray_icons::list_hidden_tray_apps();
+        let entries = self.tray_entries();
         let layout = tray_panel::layout(entries.len());
         let s = self.scale.max(0.1);
         let pw = (layout.w * s).round().max(120.0) as u32;
         let ph = (layout.h * s).round().max(80.0) as u32;
         let bar = status_bar::layout(&self.status_data, self.status_width_logical, &mut self.text);
         let block = bar.tray;
+        if let Some(h) = &self.tray_host {
+            h.set_anchor(windows::Win32::Foundation::RECT {
+                left: sbx + (block[0] * s).round() as i32,
+                top: sby + (block[1] * s).round() as i32,
+                right: sbx + ((block[0] + block[2]) * s).round() as i32,
+                bottom: sby + ((block[1] + block[3]) * s).round() as i32,
+            });
+            self.tray_host_gen = h.version();
+        }
         let (vx, vy, vw, vh) = crate::glass::capture::virtual_screen();
         let wa = work_area_near(vx + vw / 2, vy + vh / 2);
         let right = if block[2] > 0.0 {
@@ -17707,6 +18619,21 @@ impl App {
             .tray_panel
             .as_ref()
             .and_then(|t| tray_panel::hit_test(&t.layout, lx, ly));
+        // Screen-space rect of a cell + the pointer position inside the panel,
+        // used for `Shell_NotifyIconGetRect` answers and v4 callback wParam.
+        let cell_screen = |t: &TrayPanelState, i: usize| -> windows::Win32::Foundation::RECT {
+            let c = &t.layout.cells[i];
+            windows::Win32::Foundation::RECT {
+                left: t.win.pos.0 + (c[0] * s).round() as i32,
+                top: t.win.pos.1 + (c[1] * s).round() as i32,
+                right: t.win.pos.0 + ((c[0] + c[2]) * s).round() as i32,
+                bottom: t.win.pos.1 + ((c[1] + c[3]) * s).round() as i32,
+            }
+        };
+        let at_screen = |t: &TrayPanelState| windows::Win32::Foundation::POINT {
+            x: t.win.pos.0 + x,
+            y: t.win.pos.1 + y,
+        };
         match msg {
             WM_MOUSEMOVE => {
                 let changed = self.tray_panel.as_ref().is_some_and(|t| t.hover != hit);
@@ -17714,19 +18641,52 @@ impl App {
                     if let Some(t) = self.tray_panel.as_mut() {
                         t.hover = hit;
                     }
+                    if let Some(h) = &self.tray_host {
+                        if let (Some(t), Some(i)) = (self.tray_panel.as_ref(), hit) {
+                            let key = t.entries.get(i).and_then(|e| e.host_key.clone());
+                            h.hover(key.as_deref(), at_screen(t), cell_screen(t, i));
+                        } else {
+                            h.hover(
+                                None,
+                                windows::Win32::Foundation::POINT::default(),
+                                windows::Win32::Foundation::RECT::default(),
+                            );
+                        }
+                    }
                     self.render_tray_panel_now();
                 }
             }
             WM_LBUTTONUP => {
                 let Some(i) = hit else { return };
-                let Some(exe) = self
+                let Some((exe, host_key)) = self
                     .tray_panel
                     .as_ref()
                     .and_then(|t| t.entries.get(i))
-                    .map(|e| e.exe.clone())
+                    .map(|e| (e.exe.clone(), e.host_key.clone()))
                 else {
                     return;
                 };
+                if let Some(key) = host_key {
+                    // Send the shell's left-click callback directly to the app;
+                    // it raises its own window (or shows a menu) as it would
+                    // from the real notification area.
+                    let (at, cell) = match self.tray_panel.as_ref() {
+                        Some(t) => (at_screen(t), cell_screen(t, i)),
+                        None => return,
+                    };
+                    if let Some(h) = &self.tray_host {
+                        h.hover(
+                            None,
+                            windows::Win32::Foundation::POINT::default(),
+                            windows::Win32::Foundation::RECT::default(),
+                        );
+                    }
+                    self.destroy_tray_panel();
+                    if let Some(h) = &self.tray_host {
+                        h.send(&key, crate::sys::tray_host::HostAction::Left, at, cell);
+                    }
+                    return;
+                }
                 self.close_tray_panel();
                 if exe.ends_with("\\glasshome.exe") {
                     self.show_console();
@@ -17736,17 +18696,37 @@ impl App {
             }
             WM_RBUTTONUP => {
                 let Some(i) = hit else { return };
-                let Some((name, exe)) = self
+                let Some((name, exe, host_key)) = self
                     .tray_panel
                     .as_ref()
                     .and_then(|t| t.entries.get(i))
-                    .map(|e| (e.name.clone(), e.exe.clone()))
+                    .map(|e| (e.name.clone(), e.exe.clone(), e.host_key.clone()))
                 else {
                     return;
                 };
-                // Hide our panel, then show the non-modal Windows 11 style
-                // context menu at the cursor. No modal system menu loop runs
-                // inside our UI thread, so input can never get stuck.
+                if let Some(key) = host_key {
+                    // Native app context menu: right-click callback straight to
+                    // the tray icon's owner; our panel disappears first so the
+                    // menu never overlaps it and no custom menu is substituted.
+                    let (at, cell) = match self.tray_panel.as_ref() {
+                        Some(t) => (at_screen(t), cell_screen(t, i)),
+                        None => return,
+                    };
+                    if let Some(h) = &self.tray_host {
+                        h.hover(
+                            None,
+                            windows::Win32::Foundation::POINT::default(),
+                            windows::Win32::Foundation::RECT::default(),
+                        );
+                    }
+                    self.destroy_tray_panel();
+                    if let Some(h) = &self.tray_host {
+                        h.send(&key, crate::sys::tray_host::HostAction::Right, at, cell);
+                    }
+                    return;
+                }
+                // Registry-only fallback entry (host never saw this icon): show
+                // the in-app menu as before.
                 let cursor = win::cursor_pos();
                 self.tray_menu_target = Some((name, exe.clone()));
                 self.close_tray_panel();
@@ -20014,6 +20994,7 @@ impl App {
                 || self.top_panel.is_some()
                 || self.control_center.is_some()
                 || self.menu.is_some()
+                || self.start_menu.is_some()
             {
                 0.0
             } else {
@@ -21105,6 +22086,71 @@ unsafe extern "system" fn control_center_proc(
     }
 }
 
+unsafe extern "system" fn start_menu_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let cs = &*(lp.0 as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return LRESULT(1);
+    }
+    let ptr = app_from_hwnd(hwnd);
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    let app = &mut *ptr;
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_ACTIVATE as isize),
+        WM_NCHITTEST => LRESULT(HTCLIENT as isize),
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let _ = ValidateRect(hwnd, None);
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE
+                && IsWindowVisible(hwnd).as_bool()
+                && app.start_menu.as_ref().is_some_and(|s| !s.closing)
+            {
+                let next = HWND(lp.0 as *mut std::ffi::c_void);
+                let to_edit = app.start_menu.as_ref().is_some_and(|s| next == s.edit);
+                if !to_edit {
+                    app.close_start_menu();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            if ((wp.0 >> 16) & 0xFFFF) as u32 == EN_CHANGE {
+                app.start_on_text();
+            }
+            LRESULT(0)
+        }
+        WM_APP_LAUNCHER => {
+            app.on_start_cmd(wp.0 as i32);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL | WM_CAPTURECHANGED => {
+            app.on_start_mouse(msg, lp, wp);
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            match wp.0 as u32 {
+                vk if vk == VK_ESCAPE.0 as u32 => {
+                    app.close_start_menu();
+                }
+                vk if vk == VK_RETURN.0 as u32 => app.on_start_cmd(2),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
 unsafe extern "system" fn tray_panel_proc(
     hwnd: HWND,
     msg: u32,
@@ -21532,6 +22578,9 @@ static EDIT_RENAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// Wide string (NUL-terminated) of the placeholder drawn while the search box
 /// is empty; stored as a leaked Vec<u16> pointer for the EDIT subclass.
 static EDIT_CUE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// Private message posted by the EDIT subclass to itself after a click, so
+/// keyboard focus returns to the field once activation has settled.
+const WM_APP_REFOCUS_EDIT: u32 = WM_APP + 16;
 
 /// Subclass of the native search EDIT: flat colours, and Enter / Esc / arrow
 /// keys forwarded to the launcher window.
@@ -21539,6 +22588,22 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     let old = EDIT_OLD_PROC.load(Ordering::Relaxed);
     let owner = EDIT_OWNER.load(Ordering::Relaxed);
     match msg {
+        WM_MOUSEACTIVATE => {
+            // Keep keyboard focus on the search EDIT when it is clicked; the
+            // owned WS_POPUP EDIT otherwise activates its owner panel and the
+            // panel takes focus away from the text field.
+            let _ = SetFocus(hwnd);
+            return LRESULT(MA_ACTIVATE as isize);
+        }
+        WM_LBUTTONDOWN if owner != 0 => {
+            let _ = SetFocus(hwnd);
+            let _ = PostMessageW(hwnd, WM_APP_REFOCUS_EDIT, WPARAM(0), LPARAM(0));
+        }
+        WM_APP_REFOCUS_EDIT => {
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetFocus(hwnd);
+            return LRESULT(0);
+        }
         WM_KEYDOWN if owner != 0 => {
             let vk = wp.0 as u32;
             let post = |cmd: i32| {

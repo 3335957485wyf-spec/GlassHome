@@ -10,6 +10,7 @@ pub mod gallery;
 pub mod glass_fx;
 pub mod launcher;
 pub mod menu;
+pub mod start_menu;
 pub mod status_bar;
 pub mod top_panels;
 pub mod tray_panel;

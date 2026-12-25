@@ -108,6 +108,8 @@ pub struct TopBarData {
     pub tasks: Vec<TopBarTask>,
     // ---- status-bar items (system-tray style controls) ----
     pub show_start: bool,
+    /// Atrium-style Launchpad button (opens the app library).
+    pub show_launchpad: bool,
     pub show_search: bool,
     pub show_weather: bool,
     pub show_task: bool,
@@ -129,6 +131,7 @@ pub struct TopBarData {
 pub enum TopBarHit {
     None,
     Start,
+    Launchpad,
     Search,
     Weather,
     Task,
@@ -148,6 +151,7 @@ pub enum TopBarHit {
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct TopBarLayout {
     pub start: [f32; 4],
+    pub launchpad: [f32; 4],
     pub search: [f32; 4],
     pub weather: [f32; 4],
     pub task: [f32; 4],
@@ -256,6 +260,7 @@ struct Plan {
 #[derive(Clone, Copy)]
 struct ExtraBlocks<'a> {
     start: bool,
+    launchpad: bool,
     search: bool,
     wifi: Option<&'a ChipContent>,
     bluetooth: Option<&'a ChipContent>,
@@ -504,6 +509,11 @@ fn build_plan(
     } else {
         0.0
     };
+    let launchpad_w = if extra.launchpad && width >= 260.0 {
+        CONTROL_W
+    } else {
+        0.0
+    };
     let search_w = if extra.search && width >= 260.0 {
         CONTROL_W
     } else {
@@ -511,7 +521,7 @@ fn build_plan(
     };
     let mut left_w = 0.0f32;
     let mut left_count = 0usize;
-    for w in [start_w, search_w, weather_w, task_w] {
+    for w in [start_w, launchpad_w, search_w, weather_w, task_w] {
         if w > 0.0 {
             left_w += w;
             left_count += 1;
@@ -580,6 +590,13 @@ fn build_plan(
     let start_rect = if start_w > 0.0 {
         let r = [lx, CHIP_Y, start_w, CHIP_H];
         lx += start_w + CHIP_GAP;
+        r
+    } else {
+        hidden_rect()
+    };
+    let launchpad_rect = if launchpad_w > 0.0 {
+        let r = [lx, CHIP_Y, launchpad_w, CHIP_H];
+        lx += launchpad_w + CHIP_GAP;
         r
     } else {
         hidden_rect()
@@ -659,6 +676,7 @@ fn build_plan(
     Some(Plan {
         lay: TopBarLayout {
             start: start_rect,
+            launchpad: launchpad_rect,
             search: search_rect,
             weather: weather_rect,
             task: task_rect,
@@ -915,6 +933,7 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
 
     let ex_full = ExtraBlocks {
         start: data.show_start,
+        launchpad: data.show_launchpad,
         search: data.show_search,
         wifi: wifi_chip.as_ref(),
         bluetooth: bluetooth_chip.as_ref(),
@@ -938,9 +957,13 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
         start: false,
         ..ex_no_wifi
     };
+    let ex_no_launchpad = ExtraBlocks {
+        launchpad: false,
+        ..ex_no_start
+    };
     let ex_no_search = ExtraBlocks {
         search: false,
-        ..ex_no_start
+        ..ex_no_launchpad
     };
     let ex_no_notify = ExtraBlocks {
         notify: None,
@@ -948,6 +971,7 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
     };
     let ex_min = ExtraBlocks {
         start: false,
+        launchpad: false,
         search: false,
         wifi: None,
         bluetooth: None,
@@ -960,6 +984,7 @@ fn plan(data: &TopBarData, width: f32, text: &mut TextSystem) -> Plan {
         &ex_no_bt,
         &ex_no_wifi,
         &ex_no_start,
+        &ex_no_launchpad,
         &ex_no_search,
         &ex_no_notify,
         &ex_min,
@@ -1222,6 +1247,8 @@ pub fn hit_test(
     };
     if inside(lay.start) {
         TopBarHit::Start
+    } else if inside(lay.launchpad) {
+        TopBarHit::Launchpad
     } else if inside(lay.search) {
         TopBarHit::Search
     } else if inside(lay.weather) {
@@ -1366,6 +1393,13 @@ fn paint_bar_contents(
         theme,
         xf,
         hover == Some(TopBarHit::Start),
+    );
+    paint_launchpad(
+        pix,
+        &plan,
+        theme,
+        xf,
+        hover == Some(TopBarHit::Launchpad),
     );
     paint_search(
         pix,
@@ -1788,6 +1822,24 @@ fn paint_start(pix: &mut Pixmap, plan: &Plan, theme: &Theme, xf: Transform, hot:
         &solid_paint(deep),
         xf,
     );
+}
+
+/// Atrium-style Launchpad entry: a 2×2 grid of rounded cells.
+fn paint_launchpad(pix: &mut Pixmap, plan: &Plan, theme: &Theme, xf: Transform, hot: bool) {
+    let r = plan.lay.launchpad;
+    if r[2] <= 0.5 {
+        return;
+    }
+    paint_chip_bg(pix, r, theme, xf, hot, false);
+    let pal = &theme.pal;
+    let icon_col = if hot {
+        theme.accent.solid
+    } else {
+        pal.ink2.lerp(pal.ink, 0.25).with_a(0.92)
+    };
+    let cx = r[0] + r[2] * 0.5;
+    let cy = r[1] + r[3] * 0.5;
+    ui_icons::draw(pix, UiIcon::LayoutGrid, cx, cy, CHIP_ICON, icon_col, xf);
 }
 
 fn paint_search(pix: &mut Pixmap, plan: &Plan, theme: &Theme, xf: Transform, hot: bool) {
@@ -3193,6 +3245,7 @@ mod tests {
         let mut ts = TextSystem::new();
         let mut d = zh_data();
         d.show_start = true;
+        d.show_launchpad = true;
         d.show_search = true;
         d.show_wifi = true;
         d.wifi_text = "1703-5G".into();
@@ -3204,6 +3257,7 @@ mod tests {
         let l = layout(&d, width, &mut ts);
         let items = [
             ("start", l.start, TopBarHit::Start),
+            ("launchpad", l.launchpad, TopBarHit::Launchpad),
             ("search", l.search, TopBarHit::Search),
             ("wifi", l.wifi, TopBarHit::Wifi),
             ("bluetooth", l.bluetooth, TopBarHit::Bluetooth),
@@ -3216,8 +3270,8 @@ mod tests {
             assert_eq!(hit_test(&d, width, cx, cy, &mut ts), hit, "{name} hit");
         }
         let all = [
-            l.start, l.search, l.weather, l.task, l.clock, l.system, l.wifi, l.bluetooth,
-            l.battery, l.media, l.tray, l.notifications, l.control,
+            l.start, l.launchpad, l.search, l.weather, l.task, l.clock, l.system, l.wifi,
+            l.bluetooth, l.battery, l.media, l.tray, l.notifications, l.control,
         ];
         for i in 0..all.len() {
             for j in (i + 1)..all.len() {
@@ -3229,6 +3283,7 @@ mod tests {
         let th = theme(true);
         for hover in [
             TopBarHit::Start,
+            TopBarHit::Launchpad,
             TopBarHit::Search,
             TopBarHit::Wifi,
             TopBarHit::Bluetooth,
@@ -3244,12 +3299,14 @@ mod tests {
         }
         // Each item can be switched off independently.
         d.show_start = false;
+        d.show_launchpad = false;
         d.show_search = false;
         d.show_wifi = false;
         d.show_bluetooth = false;
         d.show_notifications = false;
         let l2 = layout(&d, width, &mut ts);
         assert_eq!(l2.start[2], 0.0);
+        assert_eq!(l2.launchpad[2], 0.0);
         assert_eq!(l2.search[2], 0.0);
         assert_eq!(l2.wifi[2], 0.0);
         assert_eq!(l2.bluetooth[2], 0.0);

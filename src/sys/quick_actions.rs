@@ -368,14 +368,6 @@ pub fn open_bluetooth_settings() -> bool {
     shell_execute("ms-settings:bluetooth")
 }
 
-/// Starts the Windows Start menu through the Win key (works even while the
-/// native taskbar window is hidden by Glass Home).
-pub fn open_start_menu() -> bool {
-    let keys = [key_input(VK_LWIN, false), key_input(VK_LWIN, true)];
-    let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
-    sent == keys.len() as u32
-}
-
 /// Sound mixer (`ms-settings:apps-volume`).
 pub fn open_sound_mixer() -> bool {
     shell_execute("ms-settings:apps-volume")

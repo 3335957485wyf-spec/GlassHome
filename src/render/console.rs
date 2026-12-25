@@ -88,7 +88,7 @@ pub const TOGGLE_COUNT: usize = 8;
 /// Toggle rows on the System page (live, motion, topmost, autostart).
 pub const SYS_ROWS: usize = 4;
 /// Number of status-bar item toggles on the Status bar page.
-pub const STATUS_TOGGLE_COUNT: usize = 12;
+pub const STATUS_TOGGLE_COUNT: usize = 13;
 /// Number of glass styles (aurora removed).
 pub const STYLE_N: usize = 2;
 
@@ -288,8 +288,8 @@ pub fn layout(dock_len: usize) -> Layout {
         30.0,
     );
     let status_toggles: [R4; STATUS_TOGGLE_COUNT] = std::array::from_fn(|i| {
-        let col = i / 6;
-        let row = i % 6;
+        let col = i / 7;
+        let row = i % 7;
         (
             MX0 + col as f32 * (CW * 0.5),
             210.0 + row as f32 * 56.0,
@@ -422,16 +422,17 @@ pub fn toggle_bool(s: &Settings, i: usize) -> bool {
 pub fn status_toggle_bool(s: &Settings, i: usize) -> bool {
     match i {
         0 => s.status_start,
-        1 => s.status_search,
-        2 => s.status_weather,
-        3 => s.status_task,
-        4 => s.status_system,
-        5 => s.status_wifi,
-        6 => s.status_bluetooth,
-        7 => s.status_battery,
-        8 => s.status_media,
-        9 => s.status_tray,
-        10 => s.status_notifications,
+        1 => s.status_launchpad,
+        2 => s.status_search,
+        3 => s.status_weather,
+        4 => s.status_task,
+        5 => s.status_system,
+        6 => s.status_wifi,
+        7 => s.status_bluetooth,
+        8 => s.status_battery,
+        9 => s.status_media,
+        10 => s.status_tray,
+        11 => s.status_notifications,
         _ => s.status_control,
     }
 }
@@ -439,16 +440,17 @@ pub fn status_toggle_bool(s: &Settings, i: usize) -> bool {
 pub fn set_status_toggle(s: &mut Settings, i: usize, on: bool) {
     match i {
         0 => s.status_start = on,
-        1 => s.status_search = on,
-        2 => s.status_weather = on,
-        3 => s.status_task = on,
-        4 => s.status_system = on,
-        5 => s.status_wifi = on,
-        6 => s.status_bluetooth = on,
-        7 => s.status_battery = on,
-        8 => s.status_media = on,
-        9 => s.status_tray = on,
-        10 => s.status_notifications = on,
+        1 => s.status_launchpad = on,
+        2 => s.status_search = on,
+        3 => s.status_weather = on,
+        4 => s.status_task = on,
+        5 => s.status_system = on,
+        6 => s.status_wifi = on,
+        7 => s.status_bluetooth = on,
+        8 => s.status_battery = on,
+        9 => s.status_media = on,
+        10 => s.status_tray = on,
+        11 => s.status_notifications = on,
         _ => s.status_control = on,
     }
 }
